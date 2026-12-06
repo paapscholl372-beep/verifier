@@ -32,6 +32,7 @@ from .config_schema import (
     SUPPORTED_EVAL_AXES_MODEL_POLICIES,
     SUPPORTED_LLM_PROVIDERS,
     SUPPORTED_LLM_PROTOCOLS,
+    SUPPORTED_LLM_THINKING_MODES,
     convert_environment_value,
     load_yaml_document,
     parse_runtime_document,
@@ -113,6 +114,11 @@ def resolve_runtime_config(
         raise ConfigError(
             f"invalid resolved field llm.protocol: unsupported value {values['llm.protocol']!r}"
         )
+    if values["llm.thinking_mode"] not in SUPPORTED_LLM_THINKING_MODES:
+        raise ConfigError(
+            f"invalid resolved field llm.thinking_mode: unsupported value "
+            f"{values['llm.thinking_mode']!r}; expected one of {sorted(SUPPORTED_LLM_THINKING_MODES)}"
+        )
     if values["eval_axes.model_policy"] not in SUPPORTED_EVAL_AXES_MODEL_POLICIES:
         raise ConfigError(
             f"invalid resolved field eval_axes.model_policy: unsupported value "
@@ -161,6 +167,13 @@ def resolve_runtime_config(
             reasoning_effort=str(values["llm.reasoning_effort"]),
             request_timeout_seconds=float(values["llm.request_timeout_seconds"]),
             stream=bool(values["llm.stream"]),
+            max_prompt_chars=(
+                int(values["llm.max_prompt_chars"])
+                if str(values.get("llm.max_prompt_chars") or "").strip()
+                else None
+            ),
+            tool_calls=bool(values.get("llm.tool_calls", True)),
+            thinking_mode=str(values["llm.thinking_mode"]),
             capabilities=LlmCapabilities(
                 json_mode=bool(values["llm.capabilities.json_mode"]),
                 tool_calls=bool(values["llm.capabilities.tool_calls"]),
@@ -240,6 +253,12 @@ def _resolve_llm_fallbacks(values: Mapping[str, Any]) -> tuple[LlmFallback, ...]
             continue
         raw_capacity = values.get(f"llm.fallback_{index}.max_prompt_chars")
         raw_temperature = values.get(f"llm.fallback_{index}.temperature")
+        raw_thinking_mode = str(values.get(f"llm.fallback_{index}.thinking_mode") or "").strip()
+        if raw_thinking_mode and raw_thinking_mode not in SUPPORTED_LLM_THINKING_MODES:
+            raise ConfigError(
+                f"invalid resolved field llm.fallback_{index}.thinking_mode: unsupported value "
+                f"{raw_thinking_mode!r}; expected one of {sorted(SUPPORTED_LLM_THINKING_MODES)}"
+            )
         resolved.append(
             LlmFallback(
                 base_url=openai_compatible_base_url(base_url, f"llm.fallback_{index}.base_url"),
@@ -250,6 +269,7 @@ def _resolve_llm_fallbacks(values: Mapping[str, Any]) -> tuple[LlmFallback, ...]
                 ),
                 tool_calls=bool(values.get(f"llm.fallback_{index}.tool_calls", True)),
                 temperature=None if raw_temperature is None else float(raw_temperature),
+                thinking_mode=raw_thinking_mode or None,
             )
         )
     return tuple(resolved)
@@ -293,6 +313,7 @@ def _base_values(parsed: ParsedRuntimeConfig) -> dict[str, Any]:
         "llm.reasoning_effort": parsed.llm.reasoning_effort,
         "llm.request_timeout_seconds": parsed.llm.request_timeout_seconds,
         "llm.stream": parsed.llm.stream,
+        "llm.thinking_mode": parsed.llm.thinking_mode,
         "llm.role_policies.live_stub.model": _role_policy_default_model(parsed, "live_stub"),
         "llm.capabilities.json_mode": parsed.llm.capabilities.json_mode,
         "llm.capabilities.tool_calls": parsed.llm.capabilities.tool_calls,

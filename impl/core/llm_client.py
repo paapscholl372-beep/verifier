@@ -859,6 +859,7 @@ class LlmClient:
 
     def _build_router(self, llm_config) -> LlmRouter:
         """构建端点到路由器：主端点 + 已配置的 fallback 端点。"""
+        primary_thinking_mode = str(getattr(llm_config, "thinking_mode", "reasoning_effort") or "reasoning_effort")
         endpoints = [
             LlmEndpoint(
                 name="primary",
@@ -868,6 +869,7 @@ class LlmClient:
                 temperature=self.temperature,
                 max_prompt_chars=getattr(llm_config, "max_prompt_chars", None),
                 tool_calls=bool(getattr(llm_config, "tool_calls", True)),
+                thinking_mode=primary_thinking_mode,
             )
         ]
         for index, fb in enumerate(getattr(llm_config, "fallbacks", ()) or (), start=1):
@@ -880,11 +882,12 @@ class LlmClient:
                     temperature=self.temperature if fb.temperature is None else fb.temperature,
                     max_prompt_chars=getattr(fb, "max_prompt_chars", None),
                     tool_calls=bool(getattr(fb, "tool_calls", True)),
+                    thinking_mode=str(getattr(fb, "thinking_mode", None) or primary_thinking_mode),
                 )
             )
         registry_key = tuple(
             (endpoint.name, endpoint.base_url, endpoint.model, endpoint.api_key,
-             endpoint.max_prompt_chars, endpoint.tool_calls, endpoint.temperature)
+             endpoint.max_prompt_chars, endpoint.tool_calls, endpoint.temperature, endpoint.thinking_mode)
             for endpoint in endpoints
         )
         with _ROUTER_REGISTRY_LOCK:
@@ -953,6 +956,7 @@ class LlmClient:
         self,
         *,
         reasoning_effort: Any = _USE_CONFIG,
+        thinking: Optional[bool] = None,
         endpoint: Optional[LlmEndpoint] = None,
         trace_identity_headers: Optional[Dict[str, str]] = None,
     ) -> OpenAILike:
@@ -990,11 +994,25 @@ class LlmClient:
             "supports_native_structured_outputs": False,
             "supports_json_schema_outputs": False,
         }
-        effective_reasoning_effort = (
-            self.reasoning_effort if reasoning_effort is _USE_CONFIG else reasoning_effort
-        )
-        if effective_reasoning_effort:
-            model_kwargs["reasoning_effort"] = effective_reasoning_effort
+        if thinking is None:
+            effective_reasoning_effort = (
+                self.reasoning_effort if reasoning_effort is _USE_CONFIG else reasoning_effort
+            )
+            if effective_reasoning_effort:
+                model_kwargs["reasoning_effort"] = effective_reasoning_effort
+        else:
+            mode = str(getattr(endpoint, "thinking_mode", "reasoning_effort") or "reasoning_effort")
+            if mode == "reasoning_effort":
+                if thinking:
+                    model_kwargs["reasoning_effort"] = self.reasoning_effort or "medium"
+            elif mode == "enable_thinking":
+                model_kwargs["extra_body"] = {"enable_thinking": thinking}
+            elif mode == "thinking_type":
+                model_kwargs["extra_body"] = {"thinking": {"type": "enabled" if thinking else "disabled"}}
+            elif mode == "none":
+                pass
+            else:
+                raise ConfigError(f"unsupported endpoint thinking_mode: {mode!r}")
         return OpenAILike(**model_kwargs)
 
     @traced_model_call
@@ -1184,7 +1202,8 @@ class LlmClient:
 
     @traced_model_call
     def complete_step(self, messages: List[Dict[str, Any]], functions: List[Any], *,
-                      trace_id: str, stage: str) -> "Step":
+                      trace_id: str, stage: str,
+                      thinking: Optional[bool] = None) -> "Step":
         """ToolLoop 的一步：恰好一次模型请求（spec/adapter/tool-loop-plan §8.2）。
 
         模型给出的工具调用一律不执行（全部走 agno 的外部执行暂停），原样交回调用方，由 ToolLoop
@@ -1193,6 +1212,8 @@ class LlmClient:
         """
         from .tool_loop import Step
 
+        if thinking is not None and not isinstance(thinking, bool):
+            raise TypeError("thinking 必须是布尔值或 None")
         self._validate_config(tools=functions)
         sent = sum(1 for m in messages if m.get("role") == "assistant")
 
@@ -1219,9 +1240,12 @@ class LlmClient:
             trace_id=trace_id,
             stage=stage,
             problem=problem,
+            thinking=thinking,
             prepare_model=prepare,
             pause_tools=True,
         )
+        if thinking is not None:
+            outcome.runtime["thinking"] = thinking
         result = outcome.result
         failure = problem(result)
         _track_context(
@@ -1242,6 +1266,7 @@ class LlmClient:
         stage: str,
         problem: Callable[[Any], Optional[str]],
         reasoning_effort: Any = _USE_CONFIG,
+        thinking: Optional[bool] = None,
         use_json_mode: bool = False,
         tool_call_limit: Optional[int] = None,
         prepare_model: Optional[Callable[[OpenAILike], None]] = None,
@@ -1326,7 +1351,9 @@ class LlmClient:
                     break
                 attempt_started = time.monotonic()
                 model_client = self.build_model(
-                    reasoning_effort=reasoning_effort, endpoint=endpoint,
+                    reasoning_effort=reasoning_effort,
+                    **({"thinking": thinking} if thinking is not None else {}),
+                    endpoint=endpoint,
                     trace_identity_headers=trace_headers(role=getattr(self, "_caller", self.role),
                                                          stage=stage, trace_id=trace_id),
                 )

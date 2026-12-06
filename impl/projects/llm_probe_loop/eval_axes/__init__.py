@@ -28,6 +28,7 @@ from .validate import load_scenario_axes, parse_axes, validate_cases
 
 MAIN_AXIS = "fulfillment"
 RANKING_AXIS = "ranking"
+JEV_CHOICE_AXIS = "jev_choice"
 MAIN_VERDICT = "main_verdict"
 
 
@@ -61,7 +62,10 @@ def _result(axis: AxisDef, status: str, output: Optional[Mapping[str, Any]], *,
             }
             for s in output["scores"]
         ]
-    text = summary_text or str(output.get("reason") or output.get("verdict") or error or "")
+    if not summary_text and axis.id == JEV_CHOICE_AXIS and status == STATUS_SUCCEEDED:
+        text = str(output.get("reason") or "")
+    else:
+        text = summary_text or str(output.get("reason") or output.get("verdict") or error or "")
     return {"type_id": axis.id, "axis_id": axis.id, "title": axis.title, "display": axis.display, "status": status, "verdict": output.get("verdict"),
             "output": output, "summary": {"text": text, "items": list(items or [])}, "error": error, "usage": {}}
 
@@ -158,14 +162,19 @@ def build_report(spec: Any, trace: Any, *, run_id: str = "", scenario_id: str = 
     return report
 
 
+def standalone_axis_ids() -> set[str]:
+    return {k for k, a in definitions().axes.items() if a.standalone}
+
+
 def main_axis_enabled(spec: Any, trace: Any) -> bool:
-    """场景启用了根级兑现框（fulfillment）或根级对比排序框（ranking） → 主结论由 axis loop 出。"""
+    """场景启用了根级兑现框（fulfillment）、根级对比排序框（ranking）或根级 standalone 轴 → 主结论由 axis loop 出。"""
     scenario_id = _capability_ref(trace)
     entry = load_capability_map(spec.project_id).get(scenario_id) if scenario_id else None
     if not isinstance(entry, Mapping):
         return False
     boxes = parse_axes(entry.get("axes"), owner=f"{scenario_id}.axes")
-    return any(b["enabled"] and not b.get("scope") and b["type"] in (MAIN_AXIS, RANKING_AXIS) for b in boxes)
+    allowed = {MAIN_AXIS, RANKING_AXIS, *standalone_axis_ids()}
+    return any(b["enabled"] and not b.get("scope") and b["type"] in allowed for b in boxes)
 
 
 def main_axis_upstream(root_axis: str = MAIN_AXIS) -> set[str]:
@@ -194,4 +203,4 @@ def run_for_trace(spec: Any, trace: Any) -> Optional[dict[str, Any]]:
     return build_report(spec, trace)
 
 
-__all__ = ["MAIN_AXIS", "RANKING_AXIS", "build_report", "main_axis_enabled", "main_axis_upstream", "run_for_trace", "validate_cases"]
+__all__ = ["JEV_CHOICE_AXIS", "MAIN_AXIS", "RANKING_AXIS", "build_report", "main_axis_enabled", "main_axis_upstream", "run_for_trace", "standalone_axis_ids", "validate_cases"]

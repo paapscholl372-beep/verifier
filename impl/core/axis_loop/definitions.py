@@ -132,6 +132,7 @@ class AxisDef(Work):
     trigger: Optional[Trigger] = None
     tools: tuple[str, ...] = ()  # 选用的被调用启动的 loop
     optional_tools: tuple[str, ...] = ()  # tools 里可选的：它要的信息源场景没选时不提供，不报错（spec/alg/axis_loop.md §6.3）
+    standalone: bool = False
 
     @property
     def verdict_values(self) -> tuple[str, ...]:
@@ -154,6 +155,7 @@ class LoopDef:
     start: str
     dispatch: Optional[Callable[[Any], list]] = None
     work: Optional[SharedToolDef] = None
+    thinking: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -278,23 +280,32 @@ def parse_axis(raw: Mapping[str, Any], *, code: Code) -> AxisDef:
     role = _choice(raw.get("role"), ROLE_EVALUATION, (ROLE_ANALYSIS, ROLE_EVALUATION), f"{label}.role")
     display = _choice(raw.get("display"), DISPLAY_EXPANDED if role == ROLE_EVALUATION else DISPLAY_COLLAPSED,
                       (DISPLAY_EXPANDED, DISPLAY_COLLAPSED), f"{label}.display")
+    standalone = raw.get("standalone", False)
+    if not isinstance(standalone, bool):
+        raise ValueError(f"{label}.standalone 必须是布尔值")
     return AxisDef(**_work(raw, label, code), title=str(raw.get("title") or raw.get("id") or ""),
                    executor=_choice(raw.get("executor"), EXECUTOR_MODEL, (EXECUTOR_MODEL, EXECUTOR_PROGRAM), f"{label}.executor"),
                    loop=str(raw.get("loop") or ""),
                    role=role, display=display,
                    depends=tuple(depends), trigger=trigger, tools=_strings(raw.get("tools"), f"{label}.tools"),
-                   optional_tools=_strings(raw.get("optional_tools"), f"{label}.optional_tools"))
+                   optional_tools=_strings(raw.get("optional_tools"), f"{label}.optional_tools"),
+                   standalone=standalone)
 
 
 def parse_loop(raw: Mapping[str, Any], *, code: Code) -> LoopDef:
     label = f"loop {raw.get('id')}"
     start = _choice(raw.get("start"), START_READY, (START_CASE, START_READY, START_TOOL), f"{label}.start")
+    thinking = raw.get("thinking")
+    if thinking is not None and not isinstance(thinking, bool):
+        raise ValueError(f"{label}.thinking 必须是布尔值，或不填")
     if start == START_TOOL:
         return LoopDef(id=str(raw["id"]), title=str(raw.get("title") or raw["id"]), start=start,
-                       work=parse_shared_tool(raw, code=Code(check=code.check, synthesize=code.synthesize)))
+                       work=parse_shared_tool(raw, code=Code(check=code.check, synthesize=code.synthesize)),
+                       thinking=thinking)
     if code.check or code.synthesize:
         raise ValueError(f"{label}: start={start} 的 loop 只能上传 dispatch.py（校验、合成写在各轴下）")
-    return LoopDef(id=str(raw["id"]), title=str(raw.get("title") or raw["id"]), start=start, dispatch=code.dispatch)
+    return LoopDef(id=str(raw["id"]), title=str(raw.get("title") or raw["id"]), start=start, dispatch=code.dispatch,
+                   thinking=thinking)
 
 
 def parse_scope(key: str, raw: Any) -> ScopeDef:

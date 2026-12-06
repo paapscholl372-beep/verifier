@@ -40,12 +40,12 @@ MAIN_AXIS_SOURCE = "main_axis_source"
 
 
 def _main_axis_result(judge, trace: RunTrace) -> JudgeResult:
-    """无 trace 且启用主轴框（fulfillment 或 ranking）：跑该预设全部框，主结论取主轴输出。
+    """无 trace 且启用主轴框（fulfillment、ranking 或根级 standalone 轴）：跑该预设全部框，主结论取主轴输出。
 
     报告挂到 trace 上，判后 pass（run_for_trace）直接拿走，不重跑。主轴或其启用了的上游（知识查证、
     真实性、候选切分等）没成功 → 整案执行失败，不降级照判（spec/adapter/main-axis-switch-plan-20261018.md §3.1、§5）。
     """
-    from impl.projects.llm_probe_loop.eval_axes import MAIN_AXIS, RANKING_AXIS, build_report, main_axis_upstream
+    from impl.projects.llm_probe_loop.eval_axes import MAIN_AXIS, RANKING_AXIS, build_report, main_axis_upstream, standalone_axis_ids
     from impl.projects.llm_probe_loop.eval_axes.common import STATUS_FAILED, STATUS_SUCCEEDED
 
     if hasattr(trace, "_pending_process_report"):
@@ -53,11 +53,21 @@ def _main_axis_result(judge, trace: RunTrace) -> JudgeResult:
     report = build_report(judge.spec, trace)
     trace._pending_process_report = report
     by_type = {r.get("type_id"): r for r in report["results"]}
+    standalone_ids = standalone_axis_ids()
     if report.get("axes"):
-        root_types = {a.get("type") for a in report["axes"] if not a.get("scope")}
-        primary = RANKING_AXIS if (RANKING_AXIS in root_types and MAIN_AXIS not in root_types) else MAIN_AXIS
+        root_order = [a.get("type") for a in report["axes"] if not a.get("scope")]
     else:
-        primary = RANKING_AXIS if (RANKING_AXIS in by_type and MAIN_AXIS not in by_type) else MAIN_AXIS
+        root_order = list(by_type)
+    root_types = set(root_order)
+    root_standalone = [k for k in root_order if k in standalone_ids]
+    if MAIN_AXIS in root_types:
+        primary = MAIN_AXIS
+    elif RANKING_AXIS in root_types:
+        primary = RANKING_AXIS
+    elif root_standalone:
+        primary = root_standalone[0]
+    else:
+        primary = MAIN_AXIS
     if report.get("business_failure"):
         # 命中场景登记的错误码：运行失败、不出结论（demand/main_axis.md §3.6）。
         return JudgeResult(trace_id=trace.trace_id, project_id=trace.project_id, overall_fulfillment={"status": "not_evaluable"},
@@ -65,10 +75,14 @@ def _main_axis_result(judge, trace: RunTrace) -> JudgeResult:
                            # 用现有的执行失败标记：表格与汇总按"运行失败"处理、不进统计，"补跑执行失败"能挑出来重跑。
                            evidence=["evaluation_execution_failed", "business_call_failed",
                                      {"kind": MAIN_AXIS_SOURCE, "value": "eval_axes." + primary}])
-    main = by_type.get(primary) or {"type_id": primary, "status": "missing"}
+    required_roots = [primary] if primary in (MAIN_AXIS, RANKING_AXIS) else root_standalone
     # 主轴本身必须成功；上游及已启用的达标轴只在预设启用了且确实跑了（没被判不适用）时才要求成功。
-    must_succeed = set(main_axis_upstream(primary)) | ({"criteria"} if primary == MAIN_AXIS else set())
-    broken = ([main] if main.get("status") != STATUS_SUCCEEDED else []) + [
+    must_succeed = {u for r in required_roots for u in main_axis_upstream(r)} | ({"criteria"} if primary == MAIN_AXIS else set())
+    broken = [
+        by_type.get(r) or {"type_id": r, "status": "missing"}
+        for r in required_roots
+        if (by_type.get(r) or {}).get("status") != STATUS_SUCCEEDED
+    ] + [
         by_type[t] for t in sorted(must_succeed)
         if t in by_type and by_type[t].get("status") == STATUS_FAILED]
     if broken:
@@ -79,6 +93,40 @@ def _main_axis_result(judge, trace: RunTrace) -> JudgeResult:
             reasoning_summary="主轴或其依赖的评估轴没有成功，整案阻断：" + detail,
             evidence=["evaluation_execution_failed", {"kind": MAIN_AXIS_SOURCE, "value": "eval_axes." + primary}],
         )
+    if primary not in (MAIN_AXIS, RANKING_AXIS):
+        expectations = []
+        assessments = []
+        summaries = []
+        evidence = []
+        for k in root_standalone:
+            r = by_type[k]
+            out = r.get("output") if isinstance(r.get("output"), dict) else {}
+            title = str(r.get("title") or k)
+            verdict = str(out.get("verdict") or "")
+            reason = str(out.get("reason") or "").strip()
+            summaries.append(f"[{title}: {verdict}] {reason}".strip())
+            expectations.append({
+                "expectation_id": k,
+                "blocking": True,
+                "expected_outcome": f"完成独立轴判定（{title}）",
+            })
+            assessments.append({
+                "expectation_id": k,
+                "status": "fulfilled",
+                "actual_evidence": [verdict] if verdict else [],
+                "downstream_impact": reason or verdict,
+            })
+            evidence.append({"kind": MAIN_AXIS_SOURCE, "value": f"eval_axes.{k}"})
+        return normalize_judge_result({
+            "trace_id": trace.trace_id,
+            "project_id": trace.project_id,
+            "business_expectations": expectations,
+            "fulfillment_assessments": assessments,
+            "overall_fulfillment": {"status": "fulfilled", "blocking_expectations": list(root_standalone)},
+            "reasoning_summary": "；".join(summaries),
+            "evidence": evidence,
+        })
+    main = by_type[primary]
     if primary == RANKING_AXIS:
         r_out = main.get("output") if isinstance(main.get("output"), dict) else {}
         verdict = str(r_out.get("verdict") or "")
@@ -146,12 +194,12 @@ class ProcessJudgeExecution:
     ——退回去只看最终回答、不读 trace，页面上却和正常结论一样。"""
 
     def run(self, judge, trace, user_intent):
-        from impl.projects.llm_probe_loop.eval_axes import main_axis_enabled
+        from impl.projects.llm_probe_loop.eval_axes import MAIN_AXIS, main_axis_enabled
         if main_axis_enabled(judge.spec, trace):
             return _main_axis_result(judge, trace)
         return JudgeResult(
             trace_id=trace.trace_id, project_id=trace.project_id, overall_fulfillment={"status": "not_evaluable"},
-            reasoning_summary="场景没有启用兑现（fulfillment）或对比排序（ranking），llm_probe_loop 不出主结论；请在场景里启用主轴及其依赖轴。",
+            reasoning_summary="场景没有启用兑现（fulfillment）、对比排序（ranking）或独立评估轴（standalone），llm_probe_loop 不出主结论；请在场景里启用主轴及其依赖轴。",
             evidence=["evaluation_execution_failed", {"kind": MAIN_AXIS_SOURCE, "value": "eval_axes." + MAIN_AXIS}])
 
 

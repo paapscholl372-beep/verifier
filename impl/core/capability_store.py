@@ -153,6 +153,9 @@ def validate_entry(name: str, entry: Any) -> Dict[str, Any]:
         if not TRACE_SOURCE_PATTERN.fullmatch(source):
             raise ValueError("case_outputs.source 必须是合法的信息源登记名")
         clean["case_outputs"] = {"source": source}
+    raw_jev_choice = entry.get("jev_choice")
+    if raw_jev_choice not in (None, "", {}):
+        clean["jev_choice"] = _validate_jev_choice(raw_jev_choice)
     mock_body = entry.get("mock_body")
     if mock_body not in (None, "", {}):
         if not isinstance(mock_body, dict):
@@ -177,6 +180,54 @@ def validate_entry(name: str, entry: Any) -> Dict[str, Any]:
     raw_obligations = entry.get("process_obligations")
     if raw_obligations not in (None, "", []):
         clean["process_obligations"] = _validate_process_obligations(raw_obligations)
+    return clean
+
+
+def _validate_jev_choice(raw: Any) -> Dict[str, Any]:
+    """场景顶层 JEV choice 绑定：{template, question?, reason?}。
+
+    这里只校 JSON 形状与相对路径边界；模板文件是否存在及 reason 键是否匹配 criteria 由
+    llm_probe_loop.eval_axes.validate 在加载/保存场景时校验。
+    """
+    from pathlib import PurePosixPath
+
+    if not isinstance(raw, dict) or set(raw) - {"template", "question", "reason"}:
+        raise ValueError("jev_choice 只认 template / question / reason")
+    template = raw.get("template")
+    if not isinstance(template, str) or not template.strip() or any(c in template for c in "\r\n\0"):
+        raise ValueError("jev_choice.template 必须是非空相对路径字符串")
+    template = template.strip()
+    posix = PurePosixPath(template.replace("\\", "/"))
+    if posix.is_absolute() or template.startswith(("/", "\\")) or ".." in posix.parts:
+        raise ValueError("jev_choice.template 必须是相对路径，且不能包含 '..'")
+    clean: Dict[str, Any] = {"template": template}
+    question = raw.get("question")
+    if question is not None:
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("jev_choice.question 必须是非空字符串，或不填")
+        clean["question"] = question.strip()
+    if "reason" in raw and raw["reason"] is not None:
+        reason = raw["reason"]
+        if isinstance(reason, bool):
+            clean["reason"] = reason
+        elif isinstance(reason, str):
+            if not reason.strip():
+                raise ValueError("jev_choice.reason 为字符串时不能为空")
+            clean["reason"] = reason.strip()
+        elif isinstance(reason, dict) and reason:
+            mapped: Dict[str, Any] = {}
+            for key, val in reason.items():
+                if not isinstance(key, str) or not key.strip():
+                    raise ValueError("jev_choice.reason 的键必须是非空选项名")
+                if isinstance(val, bool):
+                    mapped[key] = val
+                elif isinstance(val, str) and val.strip():
+                    mapped[key] = val.strip()
+                else:
+                    raise ValueError(f"jev_choice.reason[{key!r}] 必须是布尔值或非空说明字符串")
+            clean["reason"] = mapped
+        else:
+            raise ValueError("jev_choice.reason 必须是布尔值、非空字符串或非空 {选项: 布尔值|说明} 映射")
     return clean
 
 

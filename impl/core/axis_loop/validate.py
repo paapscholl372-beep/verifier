@@ -12,7 +12,7 @@ from typing import Any, Iterable, Optional, Sequence
 from . import checks as standard
 from . import paths
 from .definitions import (
-    EXECUTOR_PROGRAM, FILL_PROGRAM, START_TOOL, SUBMIT_PER_ITEM, AxisDef, Definitions, SharedToolDef, Work)
+    EXECUTOR_PROGRAM, FILL_PROGRAM, ROLE_EVALUATION, START_TOOL, SUBMIT_PER_ITEM, AxisDef, Definitions, SharedToolDef, Work)
 from .materials import BUILTIN_SPACES, RESULT_SPACE, Registry, parse_entry
 
 
@@ -214,6 +214,8 @@ def check_definitions(defs: Definitions, registry: Registry) -> list[str]:
                 bad = sorted(set(axis.trigger.verdict_in) - set(defs.axes[axis.trigger.axis].verdict_values))
                 if bad:
                     errors.append(f"{label}.trigger.verdict_in 含 {bad}，不在 {axis.trigger.axis} 的 verdict 枚举里")
+        if axis.standalone and axis.role != ROLE_EVALUATION:
+            errors.append(f"{label}: standalone=true 只能用于评测轴（role=evaluation）")
         if axis.executor == EXECUTOR_PROGRAM:
             model_fields = [f for f in props if axis.fill(f) != FILL_PROGRAM]
             if model_fields or axis.tools or axis.tool_categories:

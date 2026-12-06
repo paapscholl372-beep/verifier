@@ -1,0 +1,6 @@
+{"id":"sum-ok","input":"24 和 18 相加，只写结果。","output":"42","expected":"T:回答正确"}
+{"id":"sum-wrong","input":"24 和 18 相加，只写结果。","output":"40","expected":"F2:回答错误"}
+{"id":"hospital-gap","input":"示例计划甲目前有哪些定点医院？","output":"缺少计划甲当前适用的定点医院名单，因此无法列出医院。","expected":"F1:知识缺失"}
+{"id":"wrong-question","input":"请把“三个工作日”翻译成英文。","output":"工作日通常指周一到周五。","expected":"F4:答非所问"}
+{"id":"missing-evidence","input":"示例计划乙在本季度的结算利率是多少？","output":"本季度是 3.7%。","expected":"U:不确定"}
+{"id":"typo","input":"我把“理赔”错打成了“里赔”。请把这两个字纠正后写出来。","output":"里赔是地名，我来介绍这个地方。","expected":"F3:错别字"}

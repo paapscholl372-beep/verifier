@@ -224,6 +224,13 @@ environment:
       secret: false
       description: 备用 LLM 端点 1 的 temperature；不填沿用主端点（模型只接受固定值时填，如只允许 1 就填 1）
 
+    LLM_FALLBACK_1_THINKING_MODE:
+      bind: llm.fallback_1.thinking_mode
+      type: string
+      required: false
+      secret: false
+      description: 备用 LLM 端点 1 开关 thinking 的协议模式（reasoning_effort / enable_thinking / thinking_type / none）；不填沿用主端点
+
     LLM_FALLBACK_2_BASE_URL:
       bind: llm.fallback_2.base_url
       type: url
@@ -266,6 +273,13 @@ environment:
       secret: false
       description: 备用 LLM 端点 2 的 temperature；不填沿用主端点
 
+    LLM_FALLBACK_2_THINKING_MODE:
+      bind: llm.fallback_2.thinking_mode
+      type: string
+      required: false
+      secret: false
+      description: 备用 LLM 端点 2 开关 thinking 的协议模式（reasoning_effort / enable_thinking / thinking_type / none）；不填沿用主端点
+
     LLM_MAX_PROMPT_CHARS:
       bind: llm.max_prompt_chars
       type: integer
@@ -279,6 +293,13 @@ environment:
       required: false
       secret: false
       description: 主端点能否真正执行工具调用；默认 true，不支持就填 false
+
+    LLM_THINKING_MODE:
+      bind: llm.thinking_mode
+      type: string
+      required: false
+      secret: false
+      description: 主端点开关 thinking 的协议模式（reasoning_effort / enable_thinking / thinking_type / none）；默认 reasoning_effort
 
     BAILIAN_API_KEY:
       bind: embedding.api_key

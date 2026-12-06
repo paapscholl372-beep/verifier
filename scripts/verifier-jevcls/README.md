@@ -1,8 +1,48 @@
 # Verifier JEV 分类工作流
 
-基础输入文件 → 转化脚本 → 加工后输入（含 state）→ 与 JEV 模板组合 → JEV 请求体文件 → curl 调用 JEV → 分类结果。
+基础输入文件 → 加工后输入（含 state）→ 基础 JEV 模板打标 → 按基础标签选中若干下游 JEV 模板 → 按 ID 汇总两层标签。
 
 本目录是 Verifier 专用分类工作流，不依赖 verifier 服务。`pipeline.py` 加工材料、生成请求体并通过原生 curl 请求 JEV，通用组装器位于上一级 `scripts/jev_build_requests.py`。发送逻辑在 pipeline 内，不需要单独的发送脚本。
+
+## 两层打标
+
+按最新需求照片准备的候选模板包见 [badcase-20261205](templates/badcase-20261205/README.md)：基础六类 + 知识缺失条件分类。旧模板仍保留；候选包的编号冲突、字典覆盖范围和输出限制在包内说明，未自动切换本机配置。
+
+第一层始终使用 `JEV_TEMPLATE_PATH`。第二层在 `.env` 配置 `JEV_DOWNSTREAM_PATH`；留空表示只执行基础分类。两个层级使用同一个连接配置及 `JEV_MODEL`。业务标签由模板决定，不要求存在 T/F 或任何固定标签。
+
+下游配置是 JSON 数组，例如：
+
+```json
+[
+  {
+    "id": "knowledge_domain",
+    "when": ["F4:知识缺失"],
+    "template": "templates/knowledge-domain.example.json"
+  }
+]
+```
+
+- `id`：唯一的下游任务名，小写字母开头，其余为小写字母、数字、下划线，最长 64 字符。
+- `when`：基础模板中的一个或多个完整标签，精确匹配；其中任意一个命中即执行。更新基础标签后必须同步更新引用它的条件，错误条件在任何请求发送前报错。
+- `template`：这个任务的标准 JEV 分类模板；相对路径以**下游配置文件所在目录**为基准，支持绝对路径和 `~/`。
+
+数组里每项独立判断。同一基础标签可以触发多个模板，按配置顺序执行；所有条件都只读取第一层标签，不会从下游再递归到第三层。基础分类整批成功后才执行第二层。未命中的任务不发请求，结果标为 `skipped`；命中但因前序失败尚未执行为 `not_run`；实际调用分 `succeeded` 和 `failed`。空命中批次正常结束。
+
+下游按原始 ID 取回**同一份加工后的 state**，不把基础预测、置信度或其他下游预测注入模型输入。前一层标签用于选择任务，不作为新的事实证据。每个模板自己说明要看哪些材料、如何判定。
+
+仓库提供 `downstream.example.json` 与 `templates/knowledge-domain.example.json`，仅用于展示知识缺失分支；其中的知识类别不是完整业务字典，未在本机配置中自动启用。维护确认过的模板后，再设置：
+
+```dotenv
+JEV_TEMPLATE_PATH=templates/answer-classification.json
+JEV_DOWNSTREAM_PATH=downstream.example.json
+```
+
+```sh
+python pipeline.py --prepare-only  # 不需服务连接凭据，校验所有模板与条件，保存快照及基础请求
+python pipeline.py                 # 基础分类成功后，生成命中样本的下游请求并发送
+```
+
+每次运行在调用前冻结下游配置和模板；第二层只用这些快照。`--prepare-only` 不调用模型，也不预先猜测命中集合；正式运行会重新准备整批。运行途中修改源模板不改变本批次。失败停止且保留已完成结果，无自动重试或断点恢复；再次运行整体替换旧输出，先保存需要保留的历史批次。
 
 ## 安装与运行
 
@@ -44,7 +84,7 @@ pipeline 只读取本工作流目录的 `.env`，所有相对路径均以该目�
 pipeline 用当前 Python 解释器调用上一级组装器，可从任意目录用脚本绝对路径启动。
 `OUTPUT_DIR=output` 使用固定输出目录。每次先在临时目录完成加工和校验，成功后整体替换旧输出，并删除旧批次残留文件；加工或校验失败时保留上一批结果。输出目录不能包含输入文件、模板、字段字典或工作流代码。
 连接配置在加工前检查。请求体生成成功后覆盖旧输出，再开始逐条发送；发送失败时保留本次请求体、原始响应和已完成结果，返回非零退出码。不会恢复旧批次、自动重试或继续发送后续条目。重新运行会覆盖输出并重新发送整批。
-仅离线加工时使用下文的两个底层脚本，无需密钥。
+仅离线加工可用 `python pipeline.py --prepare-only` 或下文两个底层脚本，无需密钥。
 
 ## 文件职责
 
@@ -61,6 +101,7 @@ pipeline 用当前 Python 解释器调用上一级组装器，可从任意目录
 | `MATERIALS_MAP_PATH` | 材料字段字典 JSON，与材料同时填写；没有评测 Excel 时必填 |
 | `JEV_MODEL` | 必填，最终使用的 JEV 模型名，覆盖模板中的 model；例如 `jev-latest` |
 | `JEV_TEMPLATE_PATH` | 必填，标准 JEV 模板路径；相对路径以本工作流目录为基准 |
+| `JEV_DOWNSTREAM_PATH` | 可选，第二层任务配置 JSON；相对路径以本工作流目录为基准，留空只跑基础分类 |
 | `EVAL_AXES_SCOPE` | `main`：仅主要展示；`all`：全部展示分组。默认 `main` |
 | `EVAL_TAGS_SCOPE` | `bad`：仅问题 tag；`all`：全部成功轴结论。默认 `bad` |
 | `JEV_API_URL` | 必填，完整请求地址；当前网关为 `https://emrank.tech/v1/decisions`，直接使用，不拼接路径 |
@@ -80,6 +121,7 @@ pipeline 用当前 Python 解释器调用上一级组装器，可从任意目录
 | `verifier_excel_to_jev_state.py` | 读取评测轴结论及理由，按 trace ID 合并字段字典提取的材料 |
 | `../jev_build_requests.py` | 通用组装入口，含协议校验：加工后 JSONL + 模板 → 单条标准请求文件 |
 | `pipeline.py` | 串起加工、组装、curl 发送和分类结果保存 |
+| `downstream.py` | 校验两层条件、模板及下游任务名称 |
 | `templates/answer-classification.json` | 完整 T/F1–F8 分类标签及分类概率 |
 | `example-processed.jsonl` | 跨业务、结构化 state 的最小合成示例 |
 
@@ -205,7 +247,15 @@ output/
 ├── processed.jsonl
 ├── materials-mapping.json   # 配置了字段字典时生成
 ├── classification-results.json
-├── classification-results.xlsx  # 主表 + 分类概率明细表
+├── classification-results.xlsx  # 合并主表 + 基础概率 + 下游概率
+├── downstream.json              # 本批次第二层条件及模板哈希（无第二层时为 []）
+├── downstream/
+│   └── knowledge_domain/
+│       ├── template.json        # 调用前冻结的模板
+│       ├── processed.jsonl      # 仅命中样本，原始 ID 与 state 不变
+│       ├── requests/            # 本任务请求体、有效模板和 manifest
+│       ├── responses/
+│       └── classification-results.{json,xlsx}
 ├── responses/              # 每条 HTTP 原始响应；错误响应也保留
 │   ├── 000001.json
 │   └── 000002.json
@@ -219,7 +269,9 @@ output/
 
 requests 下每个数字命名文件都是直接 POST 到 `JEV_API_URL` 的 JSON body。`manifest.json` 记录 ID → 请求文件及内容哈希，消费程序必须按该清单读取，不能将整个目录的 JSON 都发送。`template.json` 是应用模型配置后的有效模板快照，空 state 不可直接发送。manifest 记录加工输入和原模板文件的 SHA-256，以及实际请求的 model，便于核对来源。独立使用通用组装器时可用 `--model` 覆盖模板模型；不传则使用模板值。
 
-整批请求成功后，最终输出 `classification-results.xlsx`，包含两个工作表：「分类结果」含 `traceid`、`标签`、`T:回答正确概率` 三列；「分类概率明细」含 `traceid`、`最终标签`、`confidence`，并按本次有效模板选项顺序逐列展开全部分类概率。无论最终选中哪个标签，主表 T 概率都取 `answers.classification.probabilities["T:回答正确"]`，与明细表 T 列完全一致；它不等于 confidence。所有数值保留原值，仅显示两位小数；两表均启用筛选并冻结表头和前两列。traceid 为原始 Langfuse trace ID，以文本保存；标签是模板返回的完整文字（例如 `T:回答正确`、`F4:知识缺失`）。分数不是经人工校准的准确率。调用失败时仅保留 JSON 和原始响应，不生成不完整的最终表格。重跑会覆盖固定输出目录中的表格。
+`classification-results.xlsx` 的「分类结果」含 `traceid`、基础 `标签`、`confidence`、基础调用 `状态`，以及各下游任务的标签和状态列。「分类概率明细」按基础模板选项顺序展开全部概率；配置了下游时另有「下游概率明细」，按样本、任务、选项列出概率。主表不再写死 T 概率，T 等所有业务标签的概率均在明细表保留。confidence 不等于某个固定选项的概率。
+
+基础批次成功或调用失败时保存表格；每个下游任务结束或调用失败时刷新合并表。失败项不会填入分类，未运行和未命中不会伪造标签。下游没有命中时只写空的 JSON 结果，不生成请求和单任务表格。所有数值保留原值、仅显示两位小数；表格启用筛选、冻结表头和前两列，字符串以文本保存。分数不是经人工校准的准确率。重跑会覆盖固定输出目录。
 
 ## 协议与分类边界
 
@@ -233,7 +285,9 @@ requests 下每个数字命名文件都是直接 POST 到 `JEV_API_URL` 的 JSON
 
 最终是否采纳候选由后续消费者处理。工作流已接入模型网络调用和结果整理，不回填 Excel。
 
-`classification-results.json` 是按发送顺序保存的结果数组，`id` 仍为 Langfuse trace ID。每条包含 `success`、HTTP 状态、请求哈希、响应文件路径和耗时。成功项另含 `classification`、实际 `model`、完整 `answers`（保留 confidence/probabilities）及 `usage`。`success=true` 表示调用成功且分类选项有效，不代表分类已确认。失败项仅记录错误，不填分类值；数组后未出现的 case 尚未发送。HTTP 200 但缺少合法分类答案、完整匹配模板的分类概率、confidence 也算失败；两种数值均须为 0–1 有限数值，不接受布尔值，不补零或归一化。当前分类工作流要求模板含 `classification`（Choice，必须包含 `T:回答正确` 选项）；其他场景的模板组装使用通用组装器。
+`classification-results.json` 是按基础发送顺序保存的结果数组，`id` 保持原样。每条包含基础分类的 `success`、HTTP 状态、请求哈希、响应文件路径和耗时。成功项另含 `classification`、实际 `model`、完整 `answers`（保留 confidence/probabilities）及 `usage`。基础批次成功后初始化 `downstream`，以任务 ID 为键保存状态与结果，每项记录触发它的 `base_classification`。顶层 `success` 只表示基础调用成功，下游必须看各自的 `status`。基础失败时不启动下游，数组后未出现的 case 尚未发送。
+
+`success=true` 表示调用成功且响应有效，不代表分类已确认。HTTP 200 但缺少合法分类答案、完整匹配模板的分类概率或 confidence 也算失败；概率及 confidence 须为 0–1 有限数值，概率总和容差为 0.02，不接受布尔值，不补零或归一化。每个分类模板必须且只能含一个 `classification`（Choice），选项可自由维护；其他类型请求仍使用通用组装器。
 
 复制本工作流到其他位置时，需要保留 `../jev_build_requests.py` 的相对关系。通用组装器只依赖 Pydantic，可单独复制使用；Excel 转化脚本只依赖标准库和 openpyxl，不导入组装器。
 
@@ -241,4 +295,4 @@ requests 下每个数字命名文件都是直接 POST 到 `JEV_API_URL` 的 JSON
 
 ## 验证
 
-在仓库根目录执行 `python -m pytest tests/test_verifier_jevcls_pipeline.py -q`（开发环境需 pytest）。覆盖请求隔离、非法输入拒绝、跨业务 state、Excel 关联与失败时不发布输出。另覆盖 curl 调用边界、逐条结果保存、失败停止、超时与无效响应拒绝。自动测试模拟网络，不代表真实服务可用性或分类质量已验证。
+在仓库根目录用 Python 3.11+ 执行 `python -m pytest tests/test_verifier_jevcls_pipeline.py -q`（开发环境需 pytest）。覆盖请求隔离、非法输入拒绝、跨业务 state、Excel 关联、两层条件分发、同标签多个下游、零命中、非 T/F 模板、模板快照、按 ID 合并、下游失败保留基础结果及离线准备入口。自动测试模拟网络，不代表真实服务可用性或分类质量已验证。

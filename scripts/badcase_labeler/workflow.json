@@ -1,0 +1,37 @@
+{
+  "verifier_url": "http://127.0.0.1:8049",
+  "project": "llm_probe_loop",
+  "concurrency": 4,
+  "case_outputs_source": "askbob-badcase-input",
+  "input_fields": {
+    "id": "id",
+    "query": "query",
+    "answer": "answer"
+  },
+  "layer1": {
+    "scenario": "askbob-badcase-l1",
+    "capability": "AskBob 问答 badcase 第一层标注（标签 + 结果解释1）",
+    "template": "base.json",
+    "reason": {
+      "T:回答正确": false,
+      "U:不确定": false,
+      "F1:知识缺失": "写明用户问什么、回答具体缺少哪条知识",
+      "F2:回答错误": "指出具体哪项内容有误或遗漏了什么",
+      "F3:错别字": "指出 query 原错字及可能的正确写法",
+      "F4:答非所问": "写明用户实际问什么、模型实际答了什么"
+    }
+  },
+  "layer2": [
+    {
+      "name": "knowledge_domain",
+      "when_verdict_in": [
+        "F1:知识缺失"
+      ],
+      "scenario": "askbob-badcase-l2-knowledge",
+      "capability": "AskBob 缺失知识领域归类（结果解释2）",
+      "template": "knowledge-domain.json",
+      "reason": false,
+      "output_column": "结果解释2"
+    }
+  ]
+}

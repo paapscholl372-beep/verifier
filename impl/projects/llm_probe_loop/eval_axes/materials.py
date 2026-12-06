@@ -124,6 +124,18 @@ def _criteria(case: Case, _: Mapping) -> str:
     return load_case_criteria_source(source_name).cases.get(cid, "")
 
 
+def _jev_choice(case: Case, _: Mapping) -> dict[str, Any]:
+    sel = case.scenario.get("jev_choice") if isinstance(case.scenario, Mapping) else None
+    if not sel:
+        raise MaterialUnavailable("场景未配置 jev_choice")
+    from .jev_choice import load_jev_choice_spec
+
+    try:
+        return load_jev_choice_spec(sel)
+    except ValueError as exc:
+        raise MaterialUnavailable(f"jev_choice 加载失败：{exc}") from exc
+
+
 def _knowledge(case: Case, _: Mapping) -> dict[str, Any]:
     catalog, outline = union_catalog(case.notes.values())
     keep = ("uri", "title", "description", "notes", "doc_count")
@@ -158,5 +170,8 @@ def registry() -> Registry:
         Material("scenario.evidence", obj(knowledge={"type": "boolean"}, trace={"type": "boolean"}),
                  "场景配了哪类证据：knowledge = 选用了知识源；trace = 选用了 trace 源", _evidence),
         Material("case.criteria", TEXT, "本题特定评测标准（取自场景选用的单题标准源，未登记的题为空字符串）", _criteria),
+        Material("scenario.jev_choice", obj(question=TEXT, instructions={}, criteria={"type": "object"},
+                                            options={"type": "array", "items": TEXT}, reason_rules={"type": "object"}),
+                 "场景绑定的 JEV choice 模板（instructions、criteria、合法选项列表 options 与各选项 reason_rules）", _jev_choice),
         Material("axis.note", TEXT, "场景对当前这个轴写的描述", _axis_note),
     ])

@@ -1,0 +1,7 @@
+[
+  {
+    "id": "knowledge_domain",
+    "when": ["F1:知识缺失"],
+    "template": "knowledge-domain.json"
+  }
+]

@@ -17,21 +17,24 @@ def test_definitions_load_clean():
     defs = definitions()
     process = ("intent_understanding", "planning_routing", "tool_execution", "context_memory", "knowledge_data", "model_capability")
     assert list(defs.axes) == ["expectations", "blocking", "claims", "truthfulness", "fulfillment", "carryability", "main_verdict", "trace_analysis",
-                               *(k for a in process for k in (f"{a}_expected", a)), "criteria", "split_candidates", "ranking"]
+                               *(k for a in process for k in (f"{a}_expected", a)), "criteria", "split_candidates", "ranking", "jev_choice"]
     assert list(defs.shared_tools) == ["search_knowledge"]
     assert list(defs.scopes) == ["per_candidate"]
     assert check_definitions(defs, registry()) == []
     loops = {k: a.loop for k, a in defs.axes.items()}
-    assert {k: loops[k] for k in ("expectations", "blocking", "claims", "truthfulness", "fulfillment", "carryability", "main_verdict", "trace_analysis", "criteria", "split_candidates", "ranking")} == {
+    assert {k: loops[k] for k in ("expectations", "blocking", "claims", "truthfulness", "fulfillment", "carryability", "main_verdict", "trace_analysis", "criteria", "split_candidates", "ranking", "jev_choice")} == {
         "expectations": "expectations", "blocking": "blocking", "claims": "main", "truthfulness": "truthfulness",
         "fulfillment": "main", "carryability": "carryability", "main_verdict": "main", "trace_analysis": "trace_analysis",
-        "criteria": "criteria", "split_candidates": "split_candidates", "ranking": "ranking"}
+        "criteria": "criteria", "split_candidates": "split_candidates", "ranking": "ranking", "jev_choice": "jev"}
+    assert defs.loops["jev"].thinking is False
+    assert defs.axes["jev_choice"].standalone is True
     assert all(loops[f"{a}_expected"] == "process_expected" and loops[a] == "process" for a in process)
     assert (AXIS_TYPES["expectations"].role == "analysis" and AXIS_TYPES["split_candidates"].role == "analysis"
             and AXIS_TYPES["fulfillment"].role == "evaluation" and AXIS_TYPES["criteria"].role == "evaluation"
-            and AXIS_TYPES["ranking"].role == "evaluation")
+            and AXIS_TYPES["ranking"].role == "evaluation" and AXIS_TYPES["jev_choice"].role == "evaluation")
     assert [k for k, info in AXIS_TYPES.items() if info.requires_business_trace] == ["trace_analysis"]
     assert [k for k, info in AXIS_TYPES.items() if info.requires_case_criteria] == ["criteria"]
+    assert [k for k, info in AXIS_TYPES.items() if info.requires_jev_choice] == ["jev_choice"]
     assert {d["type_id"] for d in describe_axis_types()} == set(defs.axes)
     assert main_axis_upstream() == {"expectations", "blocking", "claims", "truthfulness", "trace_analysis",
                                     *process, *(f"{a}_expected" for a in process)}

@@ -16,6 +16,8 @@ ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 ROLE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 SUPPORTED_LLM_PROVIDERS = frozenset({"deepseek"})
 SUPPORTED_LLM_PROTOCOLS = frozenset({"openai_compatible"})
+SUPPORTED_LLM_THINKING_MODES = frozenset({"reasoning_effort", "enable_thinking", "thinking_type", "none"})
+DEFAULT_LLM_THINKING_MODE = "reasoning_effort"
 SUPPORTED_EMBEDDING_PROVIDERS = frozenset({"bailian"})
 # 扩展评估轴的模型策略（spec/adapter/axe-v4.md D12）：
 # any        按公共路由回退，哪个端点可用就用哪个（与生产 judge 一致）；
@@ -216,6 +218,8 @@ class LlmFallback:
     tool_calls: bool = True
     # 端点自己的 temperature；None = 沿用主端点（有的模型只接受固定值，如只允许 1）。
     temperature: Optional[float] = None
+    # 端点开关 thinking 所吃的协议字段；None = 沿用主端点。
+    thinking_mode: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -245,6 +249,8 @@ class LlmConfig:
     max_prompt_chars: Optional[int] = None
     # 主端点能否真正执行 tool calls；默认全开，只做减法。
     tool_calls: bool = True
+    # 主端点开关 thinking 的协议模式（reasoning_effort / enable_thinking / thinking_type / none）。
+    thinking_mode: str = DEFAULT_LLM_THINKING_MODE
 
     def policy_for(self, role: str) -> LlmRolePolicy:
         override = self.role_policies.get(str(role or ""), LlmRolePolicyOverride())
@@ -394,6 +400,7 @@ class RuntimeConfig:
                 "request_timeout_seconds": self.llm.request_timeout_seconds,
                 "stream": self.llm.stream,
                 "max_prompt_chars": self.llm.max_prompt_chars,
+                "thinking_mode": self.llm.thinking_mode,
                 "capabilities": {
                     "json_mode": self.llm.capabilities.json_mode,
                     "tool_calls": self.llm.capabilities.tool_calls,
@@ -564,6 +571,7 @@ def parse_runtime_document(data: Mapping[str, Any]) -> ParsedRuntimeConfig:
             "stream",
             "max_prompt_chars",
             "tool_calls",
+            "thinking_mode",
             "capabilities",
             "role_policies",
         },
@@ -603,6 +611,11 @@ def parse_runtime_document(data: Mapping[str, Any]) -> ParsedRuntimeConfig:
             else None
         ),
         tool_calls=_boolean(llm_data.get("tool_calls", True), "llm.tool_calls"),
+        thinking_mode=_choice(
+            llm_data.get("thinking_mode", DEFAULT_LLM_THINKING_MODE),
+            "llm.thinking_mode",
+            SUPPORTED_LLM_THINKING_MODES,
+        ),
         capabilities=LlmCapabilities(
             json_mode=_boolean(_required(capability_data, "json_mode", "llm.capabilities"), "llm.capabilities.json_mode"),
             tool_calls=_boolean(_required(capability_data, "tool_calls", "llm.capabilities"), "llm.capabilities.tool_calls"),
@@ -871,6 +884,7 @@ def _validate_bindings(environment: EnvironmentRegistry) -> None:
         "llm.stream",
         "llm.max_prompt_chars",
         "llm.tool_calls",
+        "llm.thinking_mode",
         "llm.role_policies.live_stub.model",
         "llm.fallback_1.base_url",
         "llm.fallback_1.model",
@@ -878,12 +892,14 @@ def _validate_bindings(environment: EnvironmentRegistry) -> None:
         "llm.fallback_1.max_prompt_chars",
         "llm.fallback_1.tool_calls",
         "llm.fallback_1.temperature",
+        "llm.fallback_1.thinking_mode",
         "llm.fallback_2.base_url",
         "llm.fallback_2.model",
         "llm.fallback_2.api_key",
         "llm.fallback_2.max_prompt_chars",
         "llm.fallback_2.tool_calls",
         "llm.fallback_2.temperature",
+        "llm.fallback_2.thinking_mode",
         "embedding.provider",
         "embedding.enabled",
         "embedding.model",

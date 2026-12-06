@@ -20,6 +20,7 @@ from .sources import (
 
 MAX_DESCRIPTION_CHARS = 20000
 CRITERIA_MATERIAL = "case.criteria"
+JEV_CHOICE_MATERIAL = "scenario.jev_choice"
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,17 @@ def validate_scenario_entry(entry: Mapping[str, Any], *, owner: str) -> Scenario
                 errors.append(f"case_outputs: {exc}")
         if entry.get("from_trace"):
             errors.append("case_outputs 与 from_trace 不能同时开启（离线交付源按 case_id 提供回答）")
+    jev_sel = entry.get("jev_choice")
+    uses_jev = [k for k in axes.enabled if k in defs.axes
+                and any(m == JEV_CHOICE_MATERIAL or m.startswith(JEV_CHOICE_MATERIAL + ".") for m in defs.axes[k].materials)]
+    if jev_sel is not None:
+        from .jev_choice import load_jev_choice_spec
+        try:
+            load_jev_choice_spec(jev_sel)
+        except ValueError as exc:
+            errors.append(f"jev_choice: {exc}")
+    elif uses_jev:
+        errors.append(f"{'、'.join(uses_jev)} 需要配置场景顶层 jev_choice，场景未配置")
     if errors:
         raise ValueError(f"{owner}: 评测轴配置无效：" + "；".join(errors))
     try:  # 选用看全部框（含没启用的）：选了信息源却没开用它的轴，要提醒
@@ -142,6 +154,8 @@ def validate_scenario_entry(entry: Mapping[str, Any], *, owner: str) -> Scenario
     warnings = list(scenario_warnings(defs, axes.enabled, selected))
     if criteria_sel and not uses_criteria:
         warnings.append("场景选用了 case_criteria 单题标准源，但没有启用的轴用它")
+    if jev_sel is not None and not uses_jev:
+        warnings.append("场景配置了 jev_choice 模板，但没有启用的轴用它")
     return ScenarioAxes(axes.enabled, axes.notes, tuple(warnings), dict(axes.scopes))
 
 

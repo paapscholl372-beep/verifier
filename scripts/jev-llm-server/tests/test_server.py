@@ -243,7 +243,7 @@ def test_invalid_settings(tmp_path, line):
 
 
 def test_existing_pipeline_over_real_http(tmp_path):
-    """Run unchanged pipeline main, curl, adapter and SDK against a fake upstream."""
+    """Run both classification layers, real curl, adapter and SDK against a local fake upstream."""
     calls = []
 
     class Upstream(BaseHTTPRequestHandler):
@@ -257,8 +257,7 @@ def test_existing_pipeline_over_real_http(tmp_path):
             questions = rules["questions"]
             opts = list(questions["classification"]["criteria"])
             result = {"classification": {"type": "choice", "choice": opts[0], "confidence": .8,
-                "probabilities": {k: 1.0 if i == 0 else 0.0 for i, k in enumerate(opts)}},
-                "needs_review": {"type": "noul", "noul": .25}}
+                "probabilities": {k: 1.0 if i == 0 else 0.0 for i, k in enumerate(opts)}}}
             data = json.dumps(completion(result)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -277,9 +276,14 @@ def test_existing_pipeline_over_real_http(tmp_path):
     folder.mkdir()
     shutil.copy2(SCRIPTS / "jev_build_requests.py", scripts)
     shutil.copy2(ROOT / "server.py", adapter)
-    for name in ("pipeline.py", "verifier_excel_to_jev_state.py", "materials-map.json"):
+    for name in ("pipeline.py", "downstream.py", "verifier_excel_to_jev_state.py", "materials-map.json"):
         shutil.copy2(SCRIPTS / "verifier-jevcls" / name, folder)
     shutil.copytree(SCRIPTS / "verifier-jevcls/templates", folder / "templates")
+    (folder / "templates/detail.json").write_text(json.dumps({
+        "model": "unused-template-model", "state": {}, "questions": {"classification": {
+            "type": "choice", "criteria": {"细类甲": "示例细类", "细类乙": "另一细类"}}}}))
+    (folder / "downstream.json").write_text(json.dumps([
+        {"id": "detail", "when": ["T:回答正确"], "template": "templates/detail.json"}]))
     (folder / "materials.json").write_text(json.dumps([
         {"traceid": "trace-001", "messages": [{"role": "user", "content": "1+1?"}], "output": "2"},
         {"traceid": "trace-002", "messages": [{"role": "user", "content": "2+2?"}], "output": "4"},
@@ -292,7 +296,7 @@ def test_existing_pipeline_over_real_http(tmp_path):
     (folder / ".env").write_text(f"INPUT_PATH=\nOUTPUT_DIR=output\nMATERIALS_PATH=materials.json\n"
         f"MATERIALS_MAP_PATH=materials-map.json\nJEV_TEMPLATE_PATH=templates/answer-classification.json\n"
         f"JEV_API_URL=http://127.0.0.1:{port}/v1/systemone\nJEV_API_KEY=service-secret\n"
-        "JEV_MODEL=requested-model\nJEV_TIMEOUT_SECONDS=10\n")
+        "JEV_MODEL=requested-model\nJEV_TIMEOUT_SECONDS=10\nJEV_DOWNSTREAM_PATH=downstream.json\n")
     process = subprocess.Popen([sys.executable, str(adapter / "server.py")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 10
@@ -308,14 +312,17 @@ def test_existing_pipeline_over_real_http(tmp_path):
         assert run.returncode == 0, run.stdout + run.stderr
         rows = json.loads((folder / "output/classification-results.json").read_text())
         assert [r["id"] for r in rows] == ["trace-001", "trace-002"]
-        assert all(r["success"] and r["model"] == "actual-model" and r["needs_review_score"] == .25 for r in rows)
+        assert all(r["success"] and r["model"] == "actual-model" for r in rows)
+        assert all(r["downstream"]["detail"]["status"] == "succeeded"
+                   and r["downstream"]["detail"]["classification"] == "细类甲" for r in rows)
         workbook = load_workbook(folder / "output/classification-results.xlsx", read_only=True)
         table = list(workbook.active.values)
         workbook.close()
-        assert table[0] == ("traceid", "标签", "待复核分数", "T:回答正确概率")
-        assert table[1][3] == 1
-        assert len(table) == 3 and table[1][0] == "trace-001" and table[1][2] == .25
-        assert len(calls) == 2
+        assert table[0] == ("traceid", "标签", "confidence", "状态", "detail:标签", "detail:状态")
+        assert len(table) == 3 and table[1][0] == "trace-001" and table[1][2] == .8
+        assert table[1][4:] == ("细类甲", "succeeded")
+        assert len(calls) == 4
+        assert calls[0][2]["messages"][1] == calls[2][2]["messages"][1]
         assert all(path == "/v1/chat/completions" and key == "Bearer upstream-secret" for path, key, _ in calls)
         assert all(payload["enable_thinking"] is False for _, _, payload in calls)
         assert "trace-001" not in json.dumps(calls[0][2])

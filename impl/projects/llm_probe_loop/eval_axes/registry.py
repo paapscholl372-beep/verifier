@@ -31,13 +31,18 @@ class AxisInfo:
         """白名单读单题标准（case.criteria）的轴。"""
         return any(m == "case.criteria" or m.startswith("case.criteria.") for m in (*self.axis.materials, *self.axis.resources))
 
+    @property
+    def requires_jev_choice(self) -> bool:
+        """白名单读 JEV choice 模板（scenario.jev_choice）的轴。"""
+        return any(m == "scenario.jev_choice" or m.startswith("scenario.jev_choice.") for m in (*self.axis.materials, *self.axis.resources))
+
     def describe(self, scopes: tuple[str, ...] = ()) -> dict[str, Any]:
         """与 llm_probe 的类型声明同形（资料页 / live 页按 type_id 取）：说明正文第一句当 summary；
         场景描述框：模型执行的轴都有（本轴描述槽位，spec/alg/axis_loop.md §2.5），程序执行的没有。"""
         a = self.axis
         summary = re.split(r"(?<=[。！？])", a.instruction.strip(), maxsplit=1)[0].strip()
         return {"type_id": self.type_id, "title": self.title, "summary": summary, "role": self.role,
-                "executor": a.executor, "loop": a.loop,
+                "executor": a.executor, "loop": a.loop, "standalone": a.standalone,
                 "verdict_scope": "item" if a.submit == "per_item" else "case",
                 "verdict_enum": [{"value": v} for v in a.verdict_values],
                 "depend_on": [{"type_id": d.axis, "optional": not d.hard} for d in a.depends],
@@ -46,7 +51,8 @@ class AxisInfo:
                 "scenario_fields": [{"name": "description", "required": False}] if not a.automatic else [],
                 "available_scopes": list(scopes),
                 "requires_business_trace": self.requires_business_trace,
-                "requires_case_criteria": self.requires_case_criteria}
+                "requires_case_criteria": self.requires_case_criteria,
+                "requires_jev_choice": self.requires_jev_choice}
 
 
 def definitions() -> Definitions:

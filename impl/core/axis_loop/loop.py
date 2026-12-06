@@ -366,6 +366,17 @@ def _task_text(loop: "AxisLoop", work: Work, axis_id: str, entries: Sequence[str
     return "\n".join(parts)
 
 
+class _LoopClient:
+    """按 loop 的 thinking 配置包装 StepClient；未配置（thinking=None）时不包装，保持原调用签名。"""
+
+    def __init__(self, inner: StepClient, thinking: bool) -> None:
+        self._inner = inner
+        self.thinking = thinking
+
+    def complete_step(self, messages: list[dict], functions: list[Any], *, trace_id: str, stage: str) -> Any:
+        return self._inner.complete_step(messages, functions, trace_id=trace_id, stage=stage, thinking=self.thinking)
+
+
 class _SharedTool:
     """公共 loop 工具 = 一个工具：每次调用新开一个 ToolLoop（各自的提交状态），材料按它的白名单、加上参数。"""
 
@@ -389,7 +400,7 @@ class _SharedTool:
         text = f"{zone_note}\n\n{card}" if zone_note else card
         tools = [submit_tool([work.id]), gate.recall_tool(), *Reader(gate.readable, zone).tools(),
                  *(self.loop.sources.tools if work.tool_categories else [])]
-        child = ToolLoop(self.name, SUBLOOP_SYSTEM, tools, self.loop.client, completion_hook=gate,
+        child = ToolLoop(self.name, SUBLOOP_SYSTEM, tools, self.loop.client_for(self.name), completion_hook=gate,
                          hooks={"start": [gate], "pre_tool": [gate], "post_tool": [gate]},
                          end=lambda history: {"result": gate.state.result}, budget=Governor(self.loop.run_state),
                          max_blocked=self.loop.run_state.settings.max_blocked)
@@ -472,6 +483,11 @@ class AxisLoop:
         self.ledger = self.gate.ledger
 
     # ---- 选用关系 ----
+
+    def client_for(self, loop: str) -> StepClient:
+        loop_def = self.defs.loops.get(loop)
+        thinking = loop_def.thinking if loop_def is not None else None
+        return _LoopClient(self.client, thinking) if thinking is not None else self.client
 
     def allowed_instances(self, axis_id: str, category: str) -> list[str]:
         chosen = self.axis_sources.get(axis_id)
@@ -923,7 +939,7 @@ class _LoopGate(_Base):
                  *(self.case.sources.tools if uses_sources else []),
                  *(self.case.shared_impl[t].tool() for t in sorted(self.shared))]
         self._notes = list(notes)
-        return ToolLoop(name, SYSTEM, tools, self.case.client, completion_hook=self,
+        return ToolLoop(name, SYSTEM, tools, self.case.client_for(self.loop_id), completion_hook=self,
                         hooks={"start": [self], "pre_tool": [self], "post_tool": [self], "post_batch": [self]},
                         end=lambda history: None, budget=Governor(self.case.run_state),
                         max_blocked=self.case.run_state.settings.max_blocked)

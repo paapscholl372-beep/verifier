@@ -54,6 +54,7 @@ class LlmEndpoint:
     # 工具名还会被拼错（dossier_timeline → dossiersearch），用了工具的请求必然拿到废产出。
     tool_calls: bool = True
     temperature: float = 0
+    thinking_mode: str = "reasoning_effort"
 
     def serves(self, prompt_chars: int, *, needs_tools: bool = False) -> bool:
         """声明了上限的端点只服务装得下的请求；未声明的不过滤。

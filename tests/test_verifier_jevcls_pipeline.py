@@ -368,7 +368,7 @@ def test_failed_rebuild_preserves_previous_output(pipeline, workbook, tmp_path):
     before = {p.relative_to(target): p.read_bytes() for p in target.rglob('*') if p.is_file()}
     bad_template = tmp_path / "invalid.json"
     bad_template.write_text('{"model":"bad"}')
-    with pytest.raises(ValueError, match="组装失败"):
+    with pytest.raises(ValueError, match="Field required"):
         pipeline.run(tmp_path / "input.xlsx", target, bad_template)
     assert before == {p.relative_to(target): p.read_bytes() for p in target.rglob('*') if p.is_file()}
 
@@ -383,7 +383,7 @@ def test_builder_logs_use_utf8_under_gbk_environment(pipeline, workbook, tmp_pat
     if invalid_template:
         template = tmp_path / "invalid.json"
         template.write_text('{"model":"a","model":"b"}', encoding="utf-8")
-        with pytest.raises(ValueError, match="JEV 请求组装失败：错误：重复 JSON 字段：model"):
+        with pytest.raises(ValueError, match="重复 JSON 字段：model"):
             pipeline.run(tmp_path / "input.xlsx", target, template)
         assert (target / "keep.txt").read_text(encoding="utf-8") == "previous"
     else:
@@ -521,8 +521,8 @@ def test_successful_batch_exports_labels_and_probabilities(pipeline, workbook, t
     monkeypatch.setattr(pipeline.subprocess, 'run', fake_curl)
     assert pipeline.send_requests(target, 'https://example.test/v1/decisions', 'test-key', 120, 'curl') == 2
     book = load_workbook(target / 'classification-results.xlsx')
-    assert list(book.active.values) == [('traceid', '标签', 'T:回答正确概率')] + [(r['id'], 'F4:知识缺失', 0) for r in manifest['requests']]
-    assert book.active.max_column == 3
+    assert list(book.active.values) == [('traceid', '标签', 'confidence', '状态')] + [(r['id'], 'F4:知识缺失', .43, 'succeeded') for r in manifest['requests']]
+    assert book.active.max_column == 4
     assert book.sheetnames == ["分类结果", "分类概率明细"]
     book.close()
 
@@ -568,7 +568,7 @@ def test_pipeline_without_evaluations_uses_material_ids(pipeline, tmp_path, monk
     assert [r['id'] for r in rows] == ['trace-z', 'trace-a']
     assert rows[0]['source']['file'] == str(tmp_path / 'materials.json')
     book = load_workbook(tmp_path / 'output/classification-results.xlsx')
-    assert list(book.active.values) == [('traceid', '标签', 'T:回答正确概率'), ('trace-z', 'T:回答正确', 1), ('trace-a', 'F3:回答内容错误', 0)]
+    assert list(book.active.values) == [('traceid', '标签', 'confidence', '状态'), ('trace-z', 'T:回答正确', .43, 'succeeded'), ('trace-a', 'F3:回答内容错误', .43, 'succeeded')]
     book.close()
 
 
@@ -606,7 +606,7 @@ def test_invalid_classification_numbers_rejected(pipeline, field, value):
         pipeline.classification_result(response, request)
 
 
-@pytest.mark.parametrize('change', ['missing_t', 'missing_f', 'extra', 'bad_f'])
+@pytest.mark.parametrize('change', ['missing_t', 'missing_f', 'extra', 'bad_f', 'bad_sum'])
 def test_probability_options_must_match_template(pipeline, change):
     request = json.loads((ROOT / 'templates/answer-classification.json').read_text())
     answer = choice_answer('F4:知识缺失')
@@ -617,6 +617,8 @@ def test_probability_options_must_match_template(pipeline, change):
         probabilities.pop('F8:其他bad原因')
     elif change == 'extra':
         probabilities['unknown'] = 0
+    elif change == 'bad_sum':
+        probabilities['T:回答正确'] = 1
     else:
         probabilities['F8:其他bad原因'] = True
     response = {'model': 'm', 'answers': {'classification': answer},
@@ -635,11 +637,12 @@ def test_export_preserves_probabilities_template_order_and_distinct_scores(pipel
     book = load_workbook(tmp_path / 'classification-results.xlsx')
     assert book.sheetnames == ['分类结果', '分类概率明细']
     main, detail = book.worksheets
-    assert list(main.values) == [('traceid', '标签', 'T:回答正确概率'),
-        ('=trace-id', 'F4:知识缺失', .123456)]
+    assert list(main.values) == [('traceid', '标签', 'confidence', '状态'),
+        ('=trace-id', 'F4:知识缺失', .61, 'succeeded')]
     assert list(detail.values) == [('traceid', '最终标签', 'confidence', *labels),
         ('=trace-id', 'F4:知识缺失', .61, .876544, .123456, 0)]
-    assert main['C2'].value == detail['E2'].value
+    assert main['C2'].value == detail['C2'].value
+    assert detail['E2'].value == .123456
     for sheet in (main, detail):
         assert sheet['A2'].data_type == 's'
         assert sheet['C2'].data_type == 'n' and sheet['C2'].number_format == '0.00'
@@ -648,7 +651,7 @@ def test_export_preserves_probabilities_template_order_and_distinct_scores(pipel
     book.close()
 
 
-def test_template_without_t_fails_before_output_replacement(pipeline, tmp_path):
+def test_template_without_t_is_a_valid_classification_task(pipeline, tmp_path):
     template = json.loads((ROOT / 'templates/answer-classification.json').read_text())
     del template['questions']['classification']['criteria']['T:回答正确']
     (tmp_path / 'template.json').write_text(json.dumps(template))
@@ -658,6 +661,200 @@ def test_template_without_t_fails_before_output_replacement(pipeline, tmp_path):
     output = tmp_path / 'output'
     output.mkdir()
     (output / 'keep').write_text('previous')
-    with pytest.raises(ValueError, match='T:回答正确'):
-        pipeline.run(None, output, tmp_path / 'template.json', tmp_path / 'materials.json', tmp_path / 'map.json')
-    assert (output / 'keep').read_text() == 'previous'
+    assert pipeline.run(None, output, tmp_path / 'template.json', tmp_path / 'materials.json', tmp_path / 'map.json') == 1
+    request = json.loads((output / 'requests/000001.json').read_text())
+    assert 'T:回答正确' not in request['questions']['classification']['criteria']
+    assert not (output / 'keep').exists()
+
+
+@pytest.fixture
+def two_stage_files(tmp_path):
+    def template(name, labels):
+        path = tmp_path / name
+        path.write_text(json.dumps({'model': 'template-model', 'state': {}, 'questions': {
+            'classification': {'type': 'choice', 'criteria': dict.fromkeys(labels)}}}), encoding='utf-8')
+        return path
+    base = template('base.json', ['正常', '待细分', '未出现'])
+    template('detail.json', ['细类甲', '细类乙'])
+    template('priority.json', ['优先', '普通'])
+    routes = [
+        {'id': 'detail', 'when': ['待细分'], 'template': 'detail.json'},
+        {'id': 'priority', 'when': ['待细分'], 'template': 'priority.json'},
+        {'id': 'empty', 'when': ['未出现'], 'template': 'detail.json'},
+    ]
+    route_file = tmp_path / 'downstream.json'
+    route_file.write_text(json.dumps(routes), encoding='utf-8')
+    materials = tmp_path / 'materials.json'
+    materials.write_text(json.dumps([{'id': id_, 'text': text} for id_, text in
+                                    [('z', 'one'), ('a', 'normal'), ('b', 'two')]]), encoding='utf-8')
+    mapping = tmp_path / 'mapping.json'
+    mapping.write_text(json.dumps({'case_id_path': '/id', 'fields': {
+        'text': {'path': '/text', 'description': '原始材料'}}}), encoding='utf-8')
+    return base, route_file, materials, mapping
+
+
+def mock_two_stage_service(pipeline, monkeypatch, *, fail_stage=None):
+    from types import SimpleNamespace
+    calls = []
+    real_run = pipeline.subprocess.run
+
+    def run(args, **kwargs):
+        if args[0] != 'mock-curl':
+            return real_run(args, **kwargs)
+        path = Path(args[args.index('--data-binary') + 1][1:])
+        request = json.loads(path.read_text())
+        stage = path.parent.parent.name
+        state = request['state']
+        assert set(state) == {'materials', 'material_notes'}
+        assert request['model'] == 'selected-model'
+        text = state['materials']['text']['value']
+        calls.append((stage, text, request))
+        fail = stage == fail_stage and text == 'two'
+        labels = list(request['questions']['classification']['criteria'])
+        label = ('正常' if text == 'normal' else '待细分') if stage == 'output' else labels[0]
+        response = {'model': 'actual-model', 'answers': {'classification': {
+            'type': 'choice', 'choice': label, 'confidence': .8,
+            'probabilities': {k: 1 if k == label else 0 for k in labels}}},
+            'usage': {'input_tokens': 12, 'output_tokens': 2}}
+        Path(args[args.index('--output') + 1]).write_text(json.dumps(response), encoding='utf-8')
+        return SimpleNamespace(returncode=0, stdout='403' if fail else '200', stderr='')
+
+    monkeypatch.setattr(pipeline.subprocess, 'run', run)
+    return calls
+
+
+def test_two_stage_fanout_skips_and_joins_by_id(pipeline, tmp_path, monkeypatch, two_stage_files):
+    from openpyxl import load_workbook
+    base, routes, materials, mapping = two_stage_files
+    output = tmp_path / 'output'
+    pipeline.run(None, output, base, materials, mapping, model='selected-model', downstream_path=routes)
+    # Running from prepared snapshots must not read subsequently edited source templates.
+    (tmp_path / 'detail.json').write_text('invalid new template', encoding='utf-8')
+    calls = mock_two_stage_service(pipeline, monkeypatch)
+    connection = ('https://example.test/decisions', 'test-key', 120, 'mock-curl')
+    pipeline.send_requests(output, *connection)
+    pipeline.run_downstream(output, connection)
+    assert [(stage, text) for stage, text, _ in calls] == [
+        ('output', 'one'), ('output', 'normal'), ('output', 'two'),
+        ('detail', 'one'), ('detail', 'two'), ('priority', 'one'), ('priority', 'two')]
+    rows = json.loads((output / 'classification-results.json').read_text())
+    assert [r['id'] for r in rows] == ['z', 'a', 'b']
+    for row in rows:
+        assert row['downstream']['empty']['status'] == 'skipped'
+        for stage in ['detail', 'priority']:
+            child = row['downstream'][stage]
+            assert child['base_classification'] == row['classification']
+            if row['id'] == 'a':
+                assert child['status'] == 'skipped' and 'classification' not in child
+            else:
+                assert child['status'] == 'succeeded' and child['id'] == row['id']
+                assert (output / child['response_file']).is_file()
+    for stage in ['detail', 'priority']:
+        manifest = json.loads((output / f'downstream/{stage}/requests/manifest.json').read_text())
+        assert [r['id'] for r in manifest['requests']] == ['z', 'b']
+    assert not (output / 'downstream/empty/requests').exists()
+    assert json.loads((output / 'downstream/empty/classification-results.json').read_text()) == []
+    book = load_workbook(output / 'classification-results.xlsx')
+    table = list(book['分类结果'].values)
+    assert table[0][4:] == ('detail:标签', 'detail:状态', 'priority:标签', 'priority:状态', 'empty:标签', 'empty:状态')
+    assert table[2][4:] == (None, 'skipped', None, 'skipped', None, 'skipped')
+    assert book['下游概率明细'].max_row == 9
+    book.close()
+
+
+@pytest.mark.parametrize('fail_stage', ['output', 'detail'])
+def test_two_stage_failure_preserves_completed_work(pipeline, tmp_path, monkeypatch, two_stage_files, fail_stage):
+    base, routes, materials, mapping = two_stage_files
+    output = tmp_path / 'output'
+    pipeline.run(None, output, base, materials, mapping, model='selected-model', downstream_path=routes)
+    calls = mock_two_stage_service(pipeline, monkeypatch, fail_stage=fail_stage)
+    connection = ('https://example.test/decisions', 'test-key', 120, 'mock-curl')
+    with pytest.raises(ValueError, match='调用失败'):
+        pipeline.send_requests(output, *connection)
+        pipeline.run_downstream(output, connection)
+    rows = json.loads((output / 'classification-results.json').read_text())
+    if fail_stage == 'output':
+        assert len(calls) == 3 and not rows[-1]['success']
+        assert all('downstream' not in r for r in rows)
+    else:
+        assert len(calls) == 5 and all(r['success'] for r in rows)
+        assert rows[0]['downstream']['detail']['status'] == 'succeeded'
+        assert rows[2]['downstream']['detail']['status'] == 'failed'
+        assert 'classification' not in rows[2]['downstream']['detail']
+        assert rows[0]['downstream']['priority']['status'] == 'not_run'
+        assert rows[1]['downstream']['priority']['status'] == 'skipped'
+    assert (output / 'classification-results.xlsx').exists()
+
+
+@pytest.mark.parametrize('invalid', [
+    [{'id': 'detail', 'when': ['细类甲'], 'template': 'detail.json'}],
+    [{'id': 'detail', 'when': [], 'template': 'detail.json'}],
+    [{'id': '../escape', 'when': ['待细分'], 'template': 'detail.json'}],
+    [{'id': 'detail', 'when': ['待细分', '待细分'], 'template': 'detail.json'}],
+    [{'id': 'detail', 'when': ['待细分'], 'template': 'missing.json'}],
+    [{'id': 'detail', 'when': ['待细分'], 'template': 'detail.json', 'downstream': []}],
+    [{'id': 'detail', 'when': ['待细分'], 'template': 'detail.json'}] * 2,
+    {'stages': []},
+])
+def test_invalid_routing_never_replaces_output(pipeline, tmp_path, two_stage_files, invalid):
+    base, routes, materials, mapping = two_stage_files
+    routes.write_text(json.dumps(invalid), encoding='utf-8')
+    output = tmp_path / 'output'; output.mkdir(); (output / 'keep').write_text('old')
+    with pytest.raises((ValueError, OSError)):
+        pipeline.run(None, output, base, materials, mapping, downstream_path=routes)
+    assert (output / 'keep').read_text() == 'old'
+
+
+@pytest.mark.parametrize('changed', ['processed.jsonl', 'downstream/detail/template.json'])
+def test_changed_prepared_evidence_blocks_downstream(pipeline, tmp_path, monkeypatch, two_stage_files, changed):
+    base, routes, materials, mapping = two_stage_files
+    output = tmp_path / 'output'
+    pipeline.run(None, output, base, materials, mapping, model='selected-model', downstream_path=routes)
+    calls = mock_two_stage_service(pipeline, monkeypatch)
+    connection = ('https://example.test/decisions', 'test-key', 120, 'mock-curl')
+    pipeline.send_requests(output, *connection)
+    with (output / changed).open('a') as f:
+        f.write(' ')
+    with pytest.raises(ValueError, match='发生变化'):
+        pipeline.run_downstream(output, connection)
+    assert len(calls) == 3
+
+
+def test_two_stage_cli_prepare_only_and_execute(pipeline, tmp_path, monkeypatch, two_stage_files):
+    base, routes, materials, mapping = two_stage_files
+    config = ('INPUT_PATH=\nOUTPUT_DIR=output\nJEV_TEMPLATE_PATH=base.json\n'
+              'JEV_DOWNSTREAM_PATH=downstream.json\nMATERIALS_PATH=materials.json\n'
+              'MATERIALS_MAP_PATH=mapping.json\nJEV_MODEL=selected-model\n')
+    (tmp_path / '.env').write_text(config, encoding='utf-8')
+    monkeypatch.setattr(pipeline, 'HERE', tmp_path)
+    # Preserve the normal output-protection rule while keeping fixtures outside the code tree.
+    monkeypatch.chdir(tmp_path.parent)
+    calls = mock_two_stage_service(pipeline, monkeypatch)
+    pipeline.main(['--prepare-only'])
+    assert not calls and not (tmp_path / 'output/classification-results.json').exists()
+    with (tmp_path / '.env').open('a') as f:
+        f.write('JEV_API_URL=https://example.test/decisions\nJEV_API_KEY=test-key\nJEV_TIMEOUT_SECONDS=120\n')
+    monkeypatch.setattr(pipeline.shutil, 'which', lambda name: 'mock-curl')
+    pipeline.main([])
+    assert len(calls) == 7
+
+
+def test_invalid_downstream_template_rejected_before_base_calls(pipeline, tmp_path, two_stage_files):
+    base, routes, materials, mapping = two_stage_files
+    (tmp_path / 'priority.json').write_text(json.dumps({
+        'model': 'm', 'state': {}, 'questions': {'classification': {'type': 'noul'}}}), encoding='utf-8')
+    output = tmp_path / 'output'; output.mkdir(); (output / 'keep').write_text('old')
+    with pytest.raises(ValueError, match='choice'):
+        pipeline.run(None, output, base, materials, mapping, downstream_path=routes)
+    assert (output / 'keep').read_text() == 'old'
+
+
+def test_downstream_template_cannot_be_destroyed_by_output_replacement(pipeline, tmp_path, two_stage_files):
+    base, routes, materials, mapping = two_stage_files
+    output = tmp_path / 'output'; output.mkdir()
+    protected = output / 'template.json'
+    protected.write_bytes((tmp_path / 'detail.json').read_bytes())
+    routes.write_text(json.dumps([{'id': 'detail', 'when': ['待细分'], 'template': 'output/template.json'}]), encoding='utf-8')
+    with pytest.raises(ValueError, match='不能包含'):
+        pipeline.run(None, output, base, materials, mapping, downstream_path=routes)
+    assert protected.is_file()
