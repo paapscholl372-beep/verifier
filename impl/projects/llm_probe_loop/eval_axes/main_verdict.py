@@ -57,13 +57,14 @@ def main_verdict(results: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
         if a.get("other_reading_fulfilled"):
             continue  # 歧义组里另一种读法已给到，这一读法不计（spec/alg/fulfilled.md §1）
         items.append({"expectation_id": key, "status": a.get("status"), "blocking": blocking.get(key),
+                      "condition_status": a.get("condition_status") or "成立",
                       "delivered": a.get("delivered") or "", "status_basis": a.get("status_basis") or "",
                       "placement": placement.get("placement") or "", "claim_refs": list(a.get("claim_refs") or []),
                       "process_refs": list(a.get("process_refs") or []), "evidence_tier": list(a.get("evidence_tier") or []),
                       "missing_evidence": list(a.get("missing_evidence") or [])})
     unmet = [i for i in items if i["blocking"] is True and i["status"] == "not_fulfilled"]
-    unsure = [i for i in items if i["blocking"] is True and i["status"] not in ("fulfilled", "not_fulfilled")]
-    pending = [i["expectation_id"] for i in items if i["blocking"] is None and i["status"] != "fulfilled"]
+    unsure = [i for i in items if i["blocking"] is True and i["status"] not in ("fulfilled", "not_fulfilled", "not_applicable")]
+    pending = [i["expectation_id"] for i in items if i["blocking"] is None and i["status"] not in ("fulfilled", "not_applicable")]
     composition = {"items": items, "pending_unmet": pending, "capability_undetermined": False,
                    "claims_checked": claims_checked}
 

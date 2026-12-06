@@ -34,6 +34,7 @@ CALL_STATUSES = {"succeeded", "failed", "skipped"}
 TRACE_STATUSES = {"ok", "error", "skipped"}
 VERDICTS = {"correct", "incorrect", "uncertain", "not_evaluable"}
 FULFILLMENT_STATUSES = {"fulfilled", "not_fulfilled", "not_evaluable"}
+ASSESSMENT_STATUSES = FULFILLMENT_STATUSES | {"not_applicable"}
 # 结果表的展示状态多一个 fail（被测系统报错，见 summary.DISPLAY_FAIL）；判定协议本身不收 fail。
 TABLE_FULFILLMENT_STATUSES = FULFILLMENT_STATUSES | {"fail"}
 INTERACTION_MODES = {"single_turn", "static_turns", "interactive_intent"}
@@ -62,6 +63,12 @@ def _normalize_verdict(value: Any) -> str:
 
 def _normalize_fulfillment_status(value: Any) -> str:
     return _one_of(value, FULFILLMENT_STATUSES, "not_evaluable", {"correct": "fulfilled", "incorrect": "not_fulfilled", "failed": "not_fulfilled", "uncertain": "not_evaluable", "partial": "not_fulfilled", "partially_fulfilled": "not_fulfilled", "contested": "not_evaluable"})
+
+
+def _normalize_assessment_status(value: Any) -> str:
+    if str(value or "").strip() == "not_applicable":
+        return "not_applicable"
+    return _normalize_fulfillment_status(value)
 
 
 def _normalize_interaction_mode(value: Any) -> str:
@@ -431,7 +438,7 @@ def normalize_fulfillment_assessment(value: Any) -> Optional[FulfillmentAssessme
     if value is None:
         return None
     if isinstance(value, FulfillmentAssessment):
-        value.status = _normalize_fulfillment_status(value.status)
+        value.status = _normalize_assessment_status(value.status)
         return value
     data = _as_dict(value)
     if not data:
@@ -440,7 +447,7 @@ def normalize_fulfillment_assessment(value: Any) -> Optional[FulfillmentAssessme
         raise ValueError("FulfillmentAssessment.blocking 已删除；blocking 必须定义在对应 BusinessExpectation")
     return FulfillmentAssessment(
         expectation_id=str(data.get("expectation_id") or data.get("id") or ""),
-        status=_normalize_fulfillment_status(data.get("status")),
+        status=_normalize_assessment_status(data.get("status")),
         score=data.get("score"),
         expected_evidence=_as_list(data.get("expected_evidence")),
         actual_evidence=_as_list(data.get("actual_evidence")),

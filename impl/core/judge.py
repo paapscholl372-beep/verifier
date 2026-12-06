@@ -168,7 +168,13 @@ def _derive_overall_status(business_expectations: list[Any], assessments: list[A
         str(item.get("status") if isinstance(item, dict) else getattr(item, "status", "")).strip().lower()
         for item in assessments or []
     }
-    blocking_statuses = [status_by_id.get(expectation_id, "not_evaluable") for expectation_id in blocking_ids]
+    applicable_blocking_ids = [
+        expectation_id for expectation_id in blocking_ids
+        if status_by_id.get(expectation_id) != "not_applicable"
+    ]
+    if not applicable_blocking_ids:
+        return "fulfilled"
+    blocking_statuses = [status_by_id.get(expectation_id, "not_evaluable") for expectation_id in applicable_blocking_ids]
     if any(status == "not_fulfilled" for status in blocking_statuses):
         return "not_fulfilled"
     if any(status != "fulfilled" for status in blocking_statuses):

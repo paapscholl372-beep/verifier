@@ -156,12 +156,12 @@ def test_disabled_scenario_prompts_and_tools_are_byte_identical(ks_store):
                 }, seq=itertools.count(20))],
                 [_submit("fulfillment", {
                     "reason": "已给保费",
-                    "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "delivered": "给了",
+                    "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "condition_status": "成立", "delivered": "给了",
                                      "evidence": ["年缴保费为 3200 元"], "claim_refs": []}],
                 }, seq=itertools.count(30))],
                 [_submit("fulfillment", {
                     "reason": "最终兑现：已给保费",
-                    "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "delivered": "给了",
+                    "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "condition_status": "成立", "delivered": "给了",
                                      "evidence": ["年缴保费为 3200 元"], "claim_refs": []}],
                 }, seq=itertools.count(40))],
             ],
@@ -230,12 +230,12 @@ def test_criteria_axis_sparse_zero_call_skip_isolation_and_checks(ks_store):
             [_submit("claims", {"reason": "无", "claims": []})],
             [_submit("fulfillment", {
                 "reason": "已给",
-                "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "delivered": "给了",
+                "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "condition_status": "成立", "delivered": "给了",
                                  "evidence": ["年缴保费 3000 元"], "claim_refs": []}],
             })],
             [_submit("fulfillment", {
                 "reason": "主轴兑现",
-                "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "delivered": "给了",
+                "assessments": [{"expectation_id": "t1.e1", "reason": "给了", "condition_status": "成立", "delivered": "给了",
                                  "evidence": ["年缴保费 3000 元"], "claim_refs": []}],
             })],
         ],

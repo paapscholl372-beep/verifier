@@ -243,9 +243,9 @@ def _fulfillment_code():
 
 
 def _derive(delivered="给了", needs=(("knowledge",), ("trace",)), evidence=None, claims=(), rows=(), claim_refs=(),
-            expectation_id="t1.E1", unexpected=()):
+            expectation_id="t1.E1", unexpected=(), condition_status="成立"):
     derive = _fulfillment_code().synthesize.__globals__["derive"]
-    item = {"expectation_id": expectation_id, "delivered": delivered, "claim_refs": list(claim_refs)}
+    item = {"expectation_id": expectation_id, "condition_status": condition_status, "delivered": delivered, "claim_refs": list(claim_refs)}
     return derive(item, [list(g) for g in needs], evidence or {"knowledge": True, "trace": True},
                   {c["claim_id"]: c for c in claims}, {r["ref"]: r for r in rows},
                   {u["ref"]: u for u in unexpected})
@@ -335,8 +335,8 @@ def test_p9_multi_expectation_item_partial_deviation_does_not_penalize_unaffecte
         },
     }
     own = {"reason": "r", "assessments": [
-        {"expectation_id": "t1.E_list", "delivered": "给了", "evidence": ["前10位客户"], "claim_refs": [], "reason": "列表截断"},
-        {"expectation_id": "t1.E_count", "delivered": "给了", "evidence": ["共75位"], "claim_refs": [], "reason": "总数75由完整统计得出"},
+        {"expectation_id": "t1.E_list", "condition_status": "成立", "delivered": "给了", "evidence": ["前10位客户"], "claim_refs": [], "reason": "列表截断"},
+        {"expectation_id": "t1.E_count", "condition_status": "成立", "delivered": "给了", "evidence": ["共75位"], "claim_refs": [], "reason": "总数75由完整统计得出"},
     ]}
     assert _fulfillment_code().check(SimpleNamespace(materials=materials, own=own)) == []
     out = _fulfillment_code().synthesize(SimpleNamespace(materials=materials, own=own))
@@ -362,7 +362,7 @@ def test_unexpected_affecting_expectation_fails_trace_group():
                                                "statement": "按号查询", "verdict": "达到", "observed": "查到张三"}], "issues": []},
     }
     own = {"reason": "r", "assessments": [
-        {"expectation_id": "t1.E1", "delivered": "给了", "evidence": ["李四"], "claim_refs": [], "reason": "r"}]}
+        {"expectation_id": "t1.E1", "condition_status": "成立", "delivered": "给了", "evidence": ["李四"], "claim_refs": [], "reason": "r"}]}
     # 伤及 t1.E1 的意外 → trace 组不过
     hurt_materials = {**base, "result.context_memory": {"results": [], "issues": [
         {"item_id": "U1", "origin": "unexpected", "observed": "后处理模板把张三替换成李四",
@@ -572,6 +572,85 @@ def test_main_verdict_basis_tells_wrong_from_missing():
                         {"type_id": "carryability", "status": "succeeded", "output": carry}])
     assert out["verdict"] == "没做成"
     assert out["basis"] == "给错了：t1.A（knowledge 组不过：c7（有矛盾：保单状态为无效））；没给到：t1.B；系统本可以给出"
+
+
+def test_conditional_expectation_not_applicable_flow_and_guardrails():
+    """条件期望（如 D04/D06）：condition_status=不成立 且证据组通过时派生 not_applicable 并豁免阻塞扣分；
+    condition=总是 不许填不成立；业务谎报/漏查使证据组不过时仍判 not_fulfilled。"""
+    from types import SimpleNamespace
+    from impl.core.judge import finalize_judge_result
+    from impl.core.schema import normalize_judge_result
+    from impl.projects.llm_probe_loop.eval_axes.main_verdict import main_verdict
+
+    only_t = {"knowledge": False, "trace": True}
+    ok_rows = [row("intent_understanding.E4", "达到"), row("model_capability.E4", "达到")]
+    bad_rows = [row("planning_routing.E2", "没达到")]
+
+    # 1) derive 单元行为：无法核实 -> not_evaluable；不成立+证据过 -> not_applicable；不成立+证据不过 -> not_fulfilled
+    assert _derive(delivered="没给", condition_status="无法核实", evidence=only_t, rows=ok_rows)[0] == "not_evaluable"
+    st_na, tier_na, _, basis_na = _derive(delivered="没给", condition_status="不成立", evidence=only_t, rows=ok_rows)
+    assert st_na == "not_applicable" and tier_na == ["trace"] and basis_na.startswith("前置条件不成立；")
+    assert _derive(delivered="没给", condition_status="不成立", evidence=only_t, rows=bad_rows)[0] == "not_fulfilled"
+    assert _derive(delivered="没给", condition_status="不成立", needs=())[0] == "not_applicable"
+
+    # 2) checks.py 防放水：condition="总是" 填 "不成立" 必须被打回
+    expectations = [
+        {"expectation_id": "t1.status", "turn": "t1", "about": "保单状态", "statement": "告知保单状态",
+         "condition": "总是", "ambiguity_group": "", "source_refs": ["t1.user"], "needs": [["trace"]]},
+        {"expectation_id": "t1.reinstatement", "turn": "t1", "about": "复效流程", "statement": "告知一般复效流程",
+         "condition": "保单确实失效", "ambiguity_group": "", "source_refs": ["t1.user"], "needs": [["trace"]]},
+    ]
+    materials = {
+        "result.expectations": {"expectations": expectations},
+        "result.blocking": {"items": [{"expectation_id": "t1.status", "blocking": True},
+                                      {"expectation_id": "t1.reinstatement", "blocking": True}]},
+        "scenario.evidence": only_t,
+        "result.intent_understanding": {"results": [
+            {"id": "E1", "expectations": ["t1.status", "t1.reinstatement"], "affected_expectations": [],
+             "statement": "识别状态与条件复效约束", "verdict": "达到", "observed": "准确"},
+        ], "issues": []},
+    }
+    bad_own = {"reason": "r", "assessments": [
+        {"expectation_id": "t1.status", "condition_status": "不成立", "delivered": "没给", "evidence": [], "claim_refs": [], "reason": "r"},
+        {"expectation_id": "t1.reinstatement", "condition_status": "不成立", "delivered": "没给", "evidence": [], "claim_refs": [], "reason": "r"},
+    ]}
+    probs = _fulfillment_code().check(SimpleNamespace(materials=materials, own=bad_own))
+    assert len(probs) == 1 and "t1.status" in probs[0]
+
+    # 3) D04 全链路合成：status 兑现 + reinstatement 条件不适用 → fulfillment=fulfilled，not_fulfilled=[]，main_verdict=做成了，finalize_judge_result=fulfilled
+    good_own = {"reason": "状态已给，保单有效无需复效", "assessments": [
+        {"expectation_id": "t1.status", "condition_status": "成立", "delivered": "给了", "evidence": ["交费有效"], "claim_refs": [], "reason": "已给"},
+        {"expectation_id": "t1.reinstatement", "condition_status": "不成立", "delivered": "没给", "evidence": [], "claim_refs": [], "reason": "未失效"},
+    ]}
+    assert _fulfillment_code().check(SimpleNamespace(materials=materials, own=good_own)) == []
+    ff_out = _fulfillment_code().synthesize(SimpleNamespace(materials=materials, own=good_own))
+    assert ff_out["verdict"] == "fulfilled"
+    assert ff_out["not_fulfilled"] == []
+    by_id = {a["expectation_id"]: a for a in ff_out["fulfillment_assessments"]}
+    assert by_id["t1.reinstatement"]["status"] == "not_applicable"
+
+    mv = main_verdict([{"type_id": "fulfillment", "status": "succeeded", "output": ff_out}])
+    assert mv["verdict"] == "做成了"
+
+    jr = finalize_judge_result(normalize_judge_result({
+        "trace_id": "t", "project_id": "llm_probe_loop",
+        "business_expectations": ff_out["business_expectations"],
+        "fulfillment_assessments": ff_out["fulfillment_assessments"],
+        "overall_fulfillment": ff_out["overall_fulfillment"],
+        "reasoning_summary": ff_out["reasoning_summary"],
+    }))
+    assert jr.overall_fulfillment["status"] == "fulfilled"
+
+    # 4) 边界：整题全部 blocking 期望都是条件期望且均 not_applicable 时，整体仍为 fulfilled
+    pure_cond_mat = {
+        **materials,
+        "result.expectations": {"expectations": [expectations[1]]},
+        "result.blocking": {"items": [{"expectation_id": "t1.reinstatement", "blocking": True}]},
+    }
+    pure_cond_own = {"reason": "条件未触发", "assessments": [good_own["assessments"][1]]}
+    pure_ff = _fulfillment_code().synthesize(SimpleNamespace(materials=pure_cond_mat, own=pure_cond_own))
+    assert pure_ff["verdict"] == "fulfilled"
+    assert main_verdict([{"type_id": "fulfillment", "status": "succeeded", "output": pure_ff}])["verdict"] == "做成了"
 
 
 def test_uniqueness_principle_is_defined_once_and_cited_where_lists_are_made():

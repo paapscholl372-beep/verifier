@@ -29,11 +29,14 @@
 |---|---|
 | `fulfilled` | 这条要的结果在交付里有，且（能核的）核实为对 |
 | `not_fulfilled` | 没给到，或给错了 |
-| `not_evaluable` | 材料不够判：交付为空 / 不可读，或这条依赖的事实核实不了 |
+| `not_evaluable` | 材料不够判：交付为空 / 不可读，或这条依赖的事实（含前置条件）核实不了 |
+| `not_applicable` | 条件期望（`condition` 不是"总是"）的前置条件经证据核实本次不成立，不计入整体派生 |
 
 歧义组（同一句话的互斥读法，`demand/expectations.md` §4"不替用户选"）：交付按其中任一读法给到，这一组就算给到；没被采用的读法标 `other_reading_fulfilled`，不进整体派生，也不进主轴合成。一种读法都没给到时照常各自计。
 
-整体结果由程序从 blocking 期望派生：任一 `not_fulfilled` → `not_fulfilled`；否则任一 `not_evaluable` → `not_evaluable`；否则 `fulfilled`。没给到是确定的，不被"说不清"盖掉。blocking 由本轴按期望内容投影（用户直接要的结果为 blocking；下游格式要求等为非 blocking），不写进 E。
+条件期望（`condition` 不是"总是"）：前置条件不成立且经证据组核实通过时，单条标 `not_applicable`，与 `other_reading_fulfilled` 一样不进整体阻塞扣分与未兑现列表；若所有 blocking 期望均为 `not_applicable`（无 `not_fulfilled` / `not_evaluable`），整体为 `fulfilled`。
+
+整体结果由程序从适用的 blocking 期望派生：任一 `not_fulfilled` → `not_fulfilled`；否则任一 `not_evaluable` → `not_evaluable`；否则 `fulfilled`。没给到是确定的，不被"说不清"盖掉。blocking 由本轴按期望内容投影（用户直接要的结果为 blocking；下游格式要求等为非 blocking），不写进 E。
 ⟡ 用户要几样只给到几样时整体怎么说（`main_axis.md` ⟡1）未定，暂按上面派生；无论怎么定，每条期望的结果都单独保留并输出。
 
 ## 2. 判法：每条需求对应一条
@@ -52,26 +55,33 @@
 | 8 | 编造比如实说没有更差 | 期望对象的 claim `refuted` 且理由是对象不存在，而交付给出了值 → `not_fulfilled`（给错了） |
 | 9 | 用户要几样就看几样，单项不受牵连 | 每条期望只看自己的交付片段和自己引用的 claim；别的期望、别的 claim 的结果不影响它 |
 
-### 2.1 按证据组判（2026-10-25，`demand/main_axis.md` §2.4、§2.10、§2.11；2026-11-15 改程序汇总 trace）
+### 2.1 按证据组判（2026-10-25，`demand/main_axis.md` §2.4、§2.10、§2.11；2026-11-15 改程序汇总 trace；2026-12-06 补条件期望 `condition_status`）
 
-模型只判交付本身：这条要的东西交付里**给了**、**没给**（以说明代替结果、反问、空）、还是**交付不可读**，并摘交付原文（`evidence`）和引用相关的核事实说法（`claim_refs`）。过程引用 `process_refs` 与每条结果值全部由程序按下面派生，不让模型写：
+模型只判两件模型层面的事：① 条件期望的前置条件（`condition`）本次**成立**、**不成立**还是**无法核实**（`condition_status`；`condition` 为"总是"时固定为**成立**）；② 这条要的东西交付字面上**给了**、**没给**（以说明代替结果、反问、空）、还是**交付不可读**（`delivered`），并摘交付原文（`evidence`）和引用相关的核事实说法（`claim_refs`）。过程引用 `process_refs` 与每条结果值全部由程序按下面派生，不让模型写：
 
 ```text
-没给                                  → not_fulfilled
-交付不可读                            → not_evaluable
-给了：
-  需要 = []                           → fulfilled（档位：只凭交付）
-  可用组 = 需要里、组内每类证据场景都配了的组（knowledge ⇔ K 存在；trace ⇔ P 存在）
-  可用组为空                           → not_evaluable（缺：列出需要的组）
-  逐组判，可用组都要过：
-    knowledge 组：引用的 claim 有 refuted → 不过（给错了）；结果值的 claim verified → 过；
-                  否则（unverifiable，或没有对应 claim）→ 判不了
-                  （修饰数值的 claim 例外同 §2 第 6 条）
-    trace 组：    任一过程条目或意外（unexpected）的 affected_expectations 含本期望 → 不过
-                    （过程偏差使本期望没给到、给错或没有来源，§2.10、§2.11）；
-                  否则，挂了本期望的过程条目（expectations 含本期望）为空，或其中有无法核 → 判不了；
-                  否则 → 过（挂了本期望的条目均未伤及本期望且无无法核）
-  任一组不过 → not_fulfilled；否则任一组判不了 → not_evaluable；否则 fulfilled（档位：所过各组）
+condition_status = 无法核实             → not_evaluable（前置条件无法核实）
+condition_status = 不成立：
+  需要 = []                             → not_applicable（前置条件不成立：只凭交付）
+  可用组为空                             → not_evaluable（缺：列出需要的组）
+  逐组判（同下）：任一组不过 → not_fulfilled；否则任一组判不了 → not_evaluable；
+                  否则 → not_applicable（前置条件不成立；档位：所过各组）
+condition_status = 成立：
+  没给                                  → not_fulfilled
+  交付不可读                            → not_evaluable
+  给了：
+    需要 = []                           → fulfilled（档位：只凭交付）
+    可用组 = 需要里、组内每类证据场景都配了的组（knowledge ⇔ K 存在；trace ⇔ P 存在）
+    可用组为空                           → not_evaluable（缺：列出需要的组）
+    逐组判，可用组都要过：
+      knowledge 组：引用的 claim 有 refuted → 不过（给错了）；结果值的 claim verified → 过；
+                    否则（unverifiable，或没有对应 claim）→ 判不了
+                    （修饰数值的 claim 例外同 §2 第 6 条）
+      trace 组：    任一过程条目或意外（unexpected）的 affected_expectations 含本期望 → 不过
+                      （过程偏差使本期望没给到、给错或没有来源，§2.10、§2.11）；
+                    否则，挂了本期望的过程条目（expectations 含本期望）为空，或其中有无法核 → 判不了；
+                    否则 → 过（挂了本期望的条目均未伤及本期望且无无法核）
+    任一组不过 → not_fulfilled；否则任一组判不了 → not_evaluable；否则 fulfilled（档位：所过各组）
 ```
 
 - `process_refs` 由程序直接算出并写入输出：本应 `expectations` 含本期望的过程条目 `<轴>.<id>`，并上 `affected_expectations` 含本期望的过程条目或意外 `<轴>.<id>`（去重保序）。
@@ -93,12 +103,13 @@
 
 ## 4. 输出结构与程序检查
 
-每条期望输出：`expectation_id`、`delivered`（给了 / 没给 / 交付不可读，模型填）、`status`（程序按 §2.1 派生）、`evidence_tier`（所过的证据组，程序填）、`missing_evidence`（缺的组，程序填）、`blocking`、`actual_evidence`（交付原文位置，模型填）、`claim_refs`（模型填）、`process_refs`（关联的过程条目，程序填）、`status_basis`（程序为什么得出这个 status，程序填，10-27）、`reason`。
+每条期望输出：`expectation_id`、`condition_status`（成立 / 不成立 / 无法核实，模型填）、`delivered`（给了 / 没给 / 交付不可读，模型填）、`status`（程序按 §2.1 派生）、`evidence_tier`（所过的证据组，程序填）、`missing_evidence`（缺的组，程序填）、`blocking`、`actual_evidence`（交付原文位置，模型填）、`claim_refs`（模型填）、`process_refs`（关联的过程条目，程序填）、`status_basis`（程序为什么得出这个 status，程序填，10-27）、`reason`。
 
 `reason` 写这条最终为什么是这个结果，包括程序按证据组算出的部分；status 与 `status_basis` 由程序算，模型在说明回合里看到它（`axis_loop.md` §5.3 第 6 步）后写清原因。认为所引 claim 或过程条目的结论不对，在 reason 里写明依据挑战，不改结论（需求 `axis_loop.md` §3.3.6，10-27）。
 
 程序检查（`checks.py` / `validate.py`）：
 
+- `condition` 为"总是"的期望，`condition_status` 必须为"成立"；否则退回重交。
 - `claim_refs` 里的 id 必须存在于 K；K 不存在时必须为空。
 - `claim_refs` 引的每条说法，`spans` 里必须有一处的 `turn` 等于这条期望的轮次；否则退回重交（2026-10-29（二））。为此给兑现的说法材料带上每条的出处轮次。
 - 引用了 `unverifiable` 的 claim 且该 claim 是这条期望的结果值 → `status` 不得为 `fulfilled`。

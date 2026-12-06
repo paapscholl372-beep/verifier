@@ -189,12 +189,12 @@ def test_existing_single_candidate_scenario_is_byte_identical(ks_store):
                 }, seq=seq)],
                 [_submit("fulfillment", {
                     "reason": "已给",
-                    "assessments": [{"expectation_id": "t1.e1", "reason": "已答", "delivered": "给了",
+                    "assessments": [{"expectation_id": "t1.e1", "reason": "已答", "condition_status": "成立", "delivered": "给了",
                                      "evidence": ["每人每次 30 元"], "claim_refs": []}],
                 }, seq=seq)],
                 [_submit("fulfillment", {
                     "reason": "餐补标准已兑现",
-                    "assessments": [{"expectation_id": "t1.e1", "reason": "已答 30 元", "delivered": "给了",
+                    "assessments": [{"expectation_id": "t1.e1", "reason": "已答 30 元", "condition_status": "成立", "delivered": "给了",
                                      "evidence": ["每人每次 30 元"], "claim_refs": []}],
                 }, seq=seq)],
             ],

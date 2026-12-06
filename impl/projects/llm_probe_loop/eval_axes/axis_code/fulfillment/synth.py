@@ -3,7 +3,7 @@
 from impl.core.judge import _derive_overall_status
 from impl.projects.llm_probe_loop.process_axes import process_trace
 
-FULFILLED, NOT_FULFILLED, NOT_EVALUABLE = "fulfilled", "not_fulfilled", "not_evaluable"
+FULFILLED, NOT_FULFILLED, NOT_EVALUABLE, NOT_APPLICABLE = "fulfilled", "not_fulfilled", "not_evaluable", "not_applicable"
 PASS, FAIL, UNKNOWN = "pass", "fail", "unknown"
 
 
@@ -54,15 +54,8 @@ def _trace(key, rows, unexpected):
     return PASS, f"trace 组过：{len(linked)} 条过程条目均未伤及本期望"
 
 
-def derive(item, needs, evidence, claims, rows, unexpected=None):
-    """→ (status, 档位, 缺的组, 程序依据)。"""
-    unexpected = unexpected or {}
-    if item["delivered"] == "没给":
-        return NOT_FULFILLED, [], [], "交付没给"
-    if item["delivered"] == "交付不可读":
-        return NOT_EVALUABLE, [], [], "交付不可读"
-    if not needs:
-        return FULFILLED, ["delivery"], [], "只凭交付：这条不需要额外证据"
+def _check_evidence_groups(item, needs, evidence, claims, rows, unexpected):
+    """核验可用证据组：→ (status_if_bad, tier, missing, basis)。全部通过时 status_if_bad 为 None。"""
     usable = [group for group in needs if all(evidence.get(kind) for kind in group)]
     if not usable:
         wanted = " 或 ".join("+".join(g) for g in needs)
@@ -83,7 +76,32 @@ def derive(item, needs, evidence, claims, rows, unexpected=None):
         return NOT_FULFILLED, [], [], basis
     if UNKNOWN in groups:
         return NOT_EVALUABLE, [], [], basis
-    return FULFILLED, sorted({kind for group in usable for kind in group}), [], basis
+    return None, sorted({kind for group in usable for kind in group}), [], basis
+
+
+def derive(item, needs, evidence, claims, rows, unexpected=None):
+    """→ (status, 档位, 缺的组, 程序依据)。"""
+    unexpected = unexpected or {}
+    cond_status = item.get("condition_status", "成立")
+    if cond_status == "无法核实":
+        return NOT_EVALUABLE, [], [], "前置条件无法核实"
+    if cond_status == "不成立":
+        if not needs:
+            return NOT_APPLICABLE, ["delivery"], [], "前置条件不成立：只凭交付"
+        bad, tier, missing, basis = _check_evidence_groups(item, needs, evidence, claims, rows, unexpected)
+        if bad is not None:
+            return bad, tier, missing, basis
+        return NOT_APPLICABLE, tier, [], f"前置条件不成立；{basis}"
+    if item["delivered"] == "没给":
+        return NOT_FULFILLED, [], [], "交付没给"
+    if item["delivered"] == "交付不可读":
+        return NOT_EVALUABLE, [], [], "交付不可读"
+    if not needs:
+        return FULFILLED, ["delivery"], [], "只凭交付：这条不需要额外证据"
+    bad, tier, missing, basis = _check_evidence_groups(item, needs, evidence, claims, rows, unexpected)
+    if bad is not None:
+        return bad, tier, missing, basis
+    return FULFILLED, tier, [], basis
 
 
 def synthesize(view):
@@ -106,6 +124,7 @@ def synthesize(view):
         key = a["expectation_id"]
         status, tier, missing, basis = derive(a, needs[key], evidence, claims, rows, unexpected)
         assessments.append({"expectation_id": key, "status": status, "status_basis": basis,
+                            "condition_status": a.get("condition_status", "成立"),
                             "delivered": a["delivered"],
                             "evidence_tier": tier, "missing_evidence": missing, "actual_evidence": list(a["evidence"]),
                             "downstream_impact": a["reason"], "claim_refs": list(a["claim_refs"]),
@@ -119,8 +138,9 @@ def synthesize(view):
         group = next((m for m in groups.values() if a["expectation_id"] in m), [])
         if a["status"] != FULFILLED and any(status.get(m) == FULFILLED for m in group):
             a["other_reading_fulfilled"] = True
+    by_id = {a["expectation_id"]: a for a in assessments}
     counted = [e for e in business
-               if not any(a.get("other_reading_fulfilled") for a in assessments if a["expectation_id"] == e["expectation_id"])]
+               if not (by_id.get(e["expectation_id"]) or {}).get("other_reading_fulfilled")]
     overall = {"status": _derive_overall_status(counted, assessments),
                "blocking_expectations": [e["expectation_id"] for e in business if e["blocking"]]}
     statements = {e["expectation_id"]: e.get("statement") or "" for e in expectations}
