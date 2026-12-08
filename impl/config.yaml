@@ -294,6 +294,13 @@ environment:
       secret: false
       description: 主端点能否真正执行工具调用；默认 true，不支持就填 false
 
+    LLM_TEMPERATURE:
+      bind: llm.temperature
+      type: number
+      required: false
+      secret: false
+      description: 临时覆盖主端点 LLM temperature（模型只接受固定值时填，如只允许 1 就填 1）
+
     LLM_THINKING_MODE:
       bind: llm.thinking_mode
       type: string
