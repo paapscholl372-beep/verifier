@@ -165,3 +165,50 @@ def test_intent_link_covers_the_expression_up_to_its_turn():
     assert ends(links["intent_understanding:turn1"], "output") == expressed("turn1")
     assert ends(links["intent_understanding:turn2"], "input") == [("turn1/run", "input"), ("turn2/run", "input")]
     assert ends(links["intent_understanding:turn2"], "output") == expressed("turn1") + expressed("turn2")
+
+
+def test_span_native_dossier_covers_intent_expressions_and_iso_timestamps_without_agno_fields():
+    """无 Agno 私有字段（output_message_ref / metrics）的标准案卷：
+    1) intent_understanding 输出端包含 model_calls.output 与 tool_calls.arguments；
+    2) _time 从标准 start_time / end_time（含 ISO 时间戳）算出耗时、调用排序与重复调用先后。
+    """
+    records = [
+        row("turn1/trace", "runs", {"input": "查于嘉航保单状态"}),
+        row("turn1/obs/0", "steps", {"output": "最终答复"}, parent_ref="turn1/trace", name="chat.turn"),
+        row("turn1/obs/12", "model_calls", {
+            "input": [{"role": "user", "content": "查于嘉航保单状态"}],
+            "output": {"tool_calls": [{"name": "customer_search", "arguments": {"query": "于嘉航"}}]},
+        }, name="llm.call"),
+        row("turn1/obs/20", "tool_calls", {
+            "arguments": {"query": "于嘉航"},
+            "result": '{"status":"ERROR"}',
+            "start_time": "2026-11-19T07:29:59.000Z",
+            "end_time": "2026-11-19T07:29:59.500Z",
+        }, name="customer_search"),
+        row("turn1/obs/13", "tool_calls", {
+            "arguments": {"query": "于嘉航"},
+            "result": '{"status":"ERROR"}',
+            "start_time": "2026-11-19T07:29:56.100Z",
+            "end_time": "2026-11-19T07:29:56.250Z",
+        }, name="customer_search"),
+    ]
+    calls = [{
+        "id": "turn1/obs/12", "turn": "turn1", "scope": "current",
+        "recorded_request": True, "task_ref": "turn1/trace",
+        "input": {"status": "available"}, "output": {"status": "available"},
+    }]
+    links = by_id(build_links({"sources": [{"id": "turn1"}], "contents": {}, "gaps": [],
+                               "records": records, "model_calls": calls}))
+    iu_out = [(e["ref"], e["field"]) for e in links["intent_understanding:turn1"]["output"]]
+    assert iu_out == [
+        ("turn1/obs/0", "output"),
+        ("turn1/obs/12", "output"),
+        ("turn1/obs/13", "arguments"),
+        ("turn1/obs/20", "arguments"),
+    ]
+    assert links["tool_execution:turn1/obs/13"]["facts"]["duration_s"] == 0.15
+    assert links["planning_routing:path:turn1"]["facts"]["repeats"] == [{
+        "tool": "customer_search", "call": "turn1/obs/20", "repeat_of": "turn1/obs/13",
+        "started_after_prior_ended": True, "same_result": True,
+    }]
+

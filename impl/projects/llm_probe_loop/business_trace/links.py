@@ -11,10 +11,13 @@ calls, messages, final/delivered output. No business field names are read.
 from __future__ import annotations
 
 import json
+import math
 from collections import defaultdict
 from typing import Any, Iterable, Mapping
 
 from impl.projects.llm_probe_loop.resources.case_trace import render_value
+
+from .reader import _epoch_sort
 
 LINK_TYPES = {
     "intent_understanding": "表达：用户原文 → 系统内部表达",
@@ -85,9 +88,17 @@ def _key_diff(stored: Any, delivered: Any) -> dict[str, list[str]] | None:
 
 
 def _time(dossier: Mapping[str, Any], row: Mapping[str, Any], key: str) -> float | None:
+    direct = _value(dossier, row, key)
+    if direct is not None:
+        ts = _epoch_sort(direct)
+        if math.isfinite(ts):
+            return ts
     metrics = _value(dossier, row, "metrics")
-    value = metrics.get(key) if isinstance(metrics, Mapping) else None
-    return float(value) if isinstance(value, (int, float)) else None
+    if isinstance(metrics, Mapping) and metrics.get(key) is not None:
+        ts = _epoch_sort(metrics.get(key))
+        if math.isfinite(ts):
+            return ts
+    return None
 
 
 def _live(rows: Iterable[Mapping[str, Any]], kind: str) -> list[Mapping[str, Any]]:
@@ -275,6 +286,23 @@ def _input_links(dossier: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any
     return links
 
 
+def _call_expression_end(rows: Mapping[str, Mapping[str, Any]], call: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """一次模型调用产出的内部表达端点：有拆分消息的 tool_calls 时取之，否则取模型调用记录自身的 output。"""
+    out = call.get("output_message_ref")
+    out_fields = (rows.get(out) or {}).get("fields") or {}
+    call_saved = (call.get("output") or {}).get("status") == "available" or (
+        ((rows.get(call.get("id")) or {}).get("fields") or {}).get("output", {}).get("status") == "available"
+    )
+    if out in rows and (
+        (out_fields.get("tool_calls") or {}).get("status") == "available"
+        or ("tool_calls" in out_fields and not call_saved)
+    ):
+        return [(out, "tool_calls")]
+    if call.get("id") in rows and call_saved:
+        return [(call["id"], "output")]
+    return []
+
+
 def _turn_links(dossier: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     links, spans = [], _step_spans(rows)
     branches, repeats = _branches(rows), _repeats(dossier, rows)
@@ -288,6 +316,8 @@ def _turn_links(dossier: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]
         top = [r for r in turn_rows if r["kind"] == "steps" and r.get("representation") != "span"
                and runs and r.get("parent_ref") == runs[0]["id"]]
         calls = [c for c in dossier.get("model_calls") or [] if c.get("turn") == turn and c.get("scope") == "current"]
+        tools = sorted((t for t in turn_rows if t["kind"] == "tool_calls" and not t.get("persisted_ref")),
+                       key=lambda t: (_time(dossier, t, "start_time") is None, _time(dossier, t, "start_time") or 0))
         if runs:
             tasks = []
             for run in (r for r in turn_rows if r["kind"] == "runs" and r.get("parent_ref")):
@@ -295,12 +325,15 @@ def _turn_links(dossier: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]
                 tasks.append((span["id"], "input") if span and _value(dossier, run, "input") is None
                              and _value(dossier, span, "input") is not None else (run["id"], "input"))
             said.append((runs[0]["id"], "input"))
-            expressed += [_step_end(dossier, spans, step, "output") for step in top] + tasks
-            expressed += [(c["output_message_ref"], "tool_calls") for c in calls if c.get("output_message_ref") in rows]
+            turn_expressed = (
+                [_step_end(dossier, spans, step, "output") for step in top]
+                + tasks
+                + [end for c in calls for end in _call_expression_end(rows, c)]
+                + [(t["id"], "arguments") for t in tools if "arguments" in (t.get("fields") or {})]
+            )
+            expressed = list(dict.fromkeys(expressed + turn_expressed))
             links.append(_link(f"intent_understanding:{turn}", "intent_understanding", turn, list(said), list(expressed),
-                               "第 1 轮到本轮的用户原文 → 截至本轮的内部表达（各步骤产出、交给 Agent 的任务、各次模型调用发出的工具调用）"))
-            tools = sorted((t for t in turn_rows if t["kind"] == "tool_calls" and not t.get("persisted_ref")),
-                           key=lambda t: (_time(dossier, t, "start_time") is None, _time(dossier, t, "start_time") or 0))
+                               "第 1 轮到本轮的用户原文 → 截至本轮的内部表达（各步骤产出、交给 Agent 的任务、各次模型调用与工具查询参数）"))
             states = [(r["id"], "") for r in turn_rows if r["kind"] == "states"]
             steps_out = [_step_end(dossier, spans, s, "output") for s in top]
             tool_ends = [(t["id"], "arguments") for t in tools] + [(t["id"], "result") for t in tools]

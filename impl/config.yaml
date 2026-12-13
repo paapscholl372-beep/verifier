@@ -20,7 +20,7 @@ llm:
   model: deepseek-v4-pro
   base_url: https://api.deepseek.com/v1
   temperature: 0
-  reasoning_effort: high
+  reasoning_effort: medium
   request_timeout_seconds: 600
   # 流式取回。中转站前面的网关（ALB 默认 60s、Cloudflare 100s）超时看的是两次收包间隔，
   # 非流式要等整段生成完才回第一个字节，大 prompt 必撞 504；流式 prefill 一结束就持续收包。
@@ -300,6 +300,13 @@ environment:
       required: false
       secret: false
       description: 临时覆盖主端点 LLM temperature（模型只接受固定值时填，如只允许 1 就填 1）
+
+    LLM_REASONING_EFFORT:
+      bind: llm.reasoning_effort
+      type: string
+      required: false
+      secret: false
+      description: 临时覆盖主端点 LLM reasoning_effort（如 low / medium / high）
 
     LLM_THINKING_MODE:
       bind: llm.thinking_mode

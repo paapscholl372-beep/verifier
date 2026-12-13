@@ -35,7 +35,8 @@ from .view import CallView, TaskView
 from .visible import Visible
 from .zone import ZONE_NAME, ResourceZone, format_task_resources, resolve_uris
 
-SUBMIT, RECALL = "submit", "recall"
+SUBMIT, SUBMIT_ITEM, RECALL = "submit", "submit_item", "recall"
+SUBMIT_TOOLS = (SUBMIT, SUBMIT_ITEM)
 AXIS_NOTE = "axis.note"
 
 SYSTEM = """你是评测员，在一个 case 上完成一组评测任务。任务由程序陆续推送：一开始只给没有前置的任务，
@@ -43,7 +44,7 @@ SYSTEM = """你是评测员，在一个 case 上完成一组评测任务。任�
 
 规则：
 1. 按任务说明判；只依据给你的材料和工具返回，不凭自己的知识。
-2. 用 submit 交：task_id 写任务名，payload 照提交格式写。分条交的任务每个分项单独交（带 item_id），全部交完再不带 item_id 交一次收尾。
+2. 一次交齐的任务用 submit(task_id, payload) 交；分条交的任务每个分项用 submit_item(task_id, item_id, payload) 单独交，全部交完再用 submit(task_id, payload) 交一次收尾（本会话只有唯一一个任务时 task_id 可省略）。
 3. 被拒就按原因改了再交。几个任务可以交错做。
 4. 引用写成 {"ref": 出处, "quote": 原文}。出处分层级，写到能证明你那句话的那一层：
    - 一次工具返回：写它的 call_id；
@@ -63,7 +64,7 @@ SYSTEM = """你是评测员，在一个 case 上完成一组评测任务。任�
    - 一份只装一件事：列之后要逐条判定的条目（说法、期望、本应清单等）时，一条里的几件事有可能一件成立、一件不成立，就拆成几条；拆到每条单独读仍然意思完整为止，几条合起来正好是原来的意思。
 全部任务完成后不需要再写总结。"""
 
-SUBLOOP_SYSTEM = """你在一个独立的上下文里完成一件任务：只看下面给你的材料和工具返回，按说明做，用 submit 交（task_id 写任务名）。
+SUBLOOP_SYSTEM = """你在一个独立的上下文里完成一件任务：只看下面给你的材料和工具返回，按说明做，分项用 submit_item 交、完整结果或收尾用 submit 交。
 被拒就按原因改了再交。引用写成 {"ref": call_id, "quote": 原文}，quote 逐字摘自那次返回；同一次回复里拿到的返回要到下一次回复才能引用。
 工具返回太长时会被归档，用 recall(call_id) 重看。材料太大时只给目录，用 read_material / search_material 读。互不依赖的工具调用放在同一次回复里一起发（要读的几份材料、要查的几项数据、已查完的几条一起交）；后一个调用要用前一个的返回时才留到下一次回复，因为同一次回复里拿到的返回要到下一次回复才能引用。工具执行得很快，慢的是回复的来回次数。交完不需要再写总结。"""
 
@@ -188,20 +189,50 @@ def _is_error(result: Any) -> bool:
     return isinstance(result, Mapping) and bool(result.get("isError") or result.get("error") or result.get("status") == "failed")
 
 
-def submit_tool(names: Sequence[str]) -> VerifiableTool:
-    return VerifiableTool(
-        tool_id=SUBMIT, execute_fn=lambda **_: {"accepted": True},
-        description="交一个任务的结果。合规返回 accepted=true；不合规会被拒并给出原因，改了再交。",
-        parameters={"type": "object", "properties": {
-            "task_id": {"type": "string", "enum": list(names), "description": "任务名"},
-            "item_id": {"type": "string", "description": "分条交的任务：分项编号；交收尾时不填"},
-            "payload": {"type": "object", "description": "按该任务的提交格式写的内容"}},
-            "required": ["task_id", "payload"]})
+def submit_tools(works: Sequence[Work]) -> list[VerifiableTool]:
+    names = [w.id for w in works] or ["-"]
+    single = len(works) == 1
+    opt_note = "（本会话仅一个任务，可省略）" if single else ""
+    tools = [VerifiableTool(
+        tool_id=SUBMIT,
+        execute_fn=lambda **_: {"accepted": True},
+        description="交一次交齐任务的完整结果，或分条任务全部分项交完后的收尾。合规返回 accepted=true；不合规会被拒并给出原因，改了再交。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "enum": names, "description": f"任务名{opt_note}"},
+                "payload": {"type": "object", "description": "按该任务的提交格式写的内容"},
+            },
+            "required": ["payload"] if single else ["task_id", "payload"],
+        },
+    )]
+    per_item_works = [w for w in works if w.submit == SUBMIT_PER_ITEM]
+    if per_item_works:
+        item_names = [w.id for w in per_item_works]
+        item_keys = " / ".join(dict.fromkeys(w.item_key for w in per_item_works if w.item_key))
+        key_hint = f"（对应 {item_keys}）" if item_keys else ""
+        single_item_task = single and len(per_item_works) == 1
+        item_opt_note = "（本会话仅一个任务，可省略）" if single_item_task else ""
+        tools.append(VerifiableTool(
+            tool_id=SUBMIT_ITEM,
+            execute_fn=lambda **_: {"accepted": True},
+            description="交分条任务（per_item）的单个分项；全部分项交完后仍需调一次 submit 交收尾。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string", "enum": item_names, "description": f"分条任务名{item_opt_note}"},
+                    "item_id": {"type": "string", "description": f"分项编号{key_hint}"},
+                    "payload": {"type": "object", "description": "按该任务分项提交格式写的内容"},
+                },
+                "required": ["item_id", "payload"] if single_item_task else ["task_id", "item_id", "payload"],
+            },
+        ))
+    return tools
 
 
 def _format(work: Work) -> str:
     if work.submit == SUBMIT_PER_ITEM:
-        return (f"分条交：每个分项 submit(task_id={work.id!r}, item_id=<分项编号，写进 {work.item_key}>, payload=分项)，"
+        return (f"分条交：每个分项 submit_item(task_id={work.id!r}, item_id=<分项编号，写进 {work.item_key}>, payload=分项)，"
                 f"分项 payload 类型定义（提交合法 JSON 实例）：\n{render_baml_schema(acceptance.item_payload_schema(work))}\n"
                 f"全部分项交完后 submit(task_id={work.id!r}, payload=收尾)，收尾 payload 类型定义：\n{render_baml_schema(work.model_schema())}")
     return f"一次交齐：submit(task_id={work.id!r}, payload=...)，payload 类型定义（提交合法 JSON 实例）：\n{render_baml_schema(work.model_schema())}"
@@ -221,7 +252,7 @@ class _Base(Hook):
         return f"{self.prefix}c{call.id}"
 
     def post_tool(self, history: History, call: Call) -> Any:
-        if call.tool == SUBMIT or not isinstance(call.result, Mapping):
+        if call.tool in SUBMIT_TOOLS or not isinstance(call.result, Mapping):
             return call.result
         return {**call.result, "call_id": self.call_id(call)}
 
@@ -237,7 +268,7 @@ class _Base(Hook):
     def call_views(self, history: History) -> list[CallView]:
         out = []
         for call in history.calls:
-            if call.tool in (SUBMIT, RECALL) or call.denied:
+            if call.tool in (*SUBMIT_TOOLS, RECALL) or call.denied:
                 continue
             result = call.result
             structured = result.get("structuredContent") if isinstance(result, Mapping) else None
@@ -305,24 +336,41 @@ class _Submitter(_Base):
 
     def pre_tool(self, history: History, call: Call) -> PreDecision:
         self.history = history
-        if call.tool != SUBMIT:
+        if call.tool not in SUBMIT_TOOLS:
             return self.gate_tool(call, self.instances, self.shared)
-        if call.args.get("task_id") != self.work.id:
+        raw_task = call.args.get("task_id")
+        key = self.work.id if raw_task in (None, "") else raw_task
+        if key != self.work.id:
             return Deny(f"task_id 只能是 {self.work.id}")
+        raw_item = call.args.get("item_id")
+        if call.tool == SUBMIT:
+            if raw_item not in (None, ""):
+                return Deny(
+                    f"submit 不接受 item_id；{self.work.id} 交单条分项请调 submit_item"
+                    if self.work.submit == SUBMIT_PER_ITEM
+                    else f"{self.work.id} 一次交齐，不能带 item_id"
+                )
+            item_id: Optional[str] = None
+        else:
+            if self.work.submit != SUBMIT_PER_ITEM:
+                return Deny(f"{self.work.id} 一次交齐，请调 submit，不能调 submit_item")
+            if not isinstance(raw_item, str) or not raw_item.strip():
+                return Deny("submit_item 缺少必填参数 item_id（必须是非空字符串）")
+            item_id = raw_item
         inlined = self.zone.inlined_names if self.zone is not None else ()
         make_view = lambda stage, own: self.view(
             history, self.entries, own, stage, self.axis_id, self.params,
             resource_entries=self.work.resources, inlined=inlined,
         )
         try:
-            outcome = acceptance.submit(self.work, self.state, call.args.get("payload"), call.args.get("item_id") or None, make_view)
+            outcome = acceptance.submit(self.work, self.state, call.args.get("payload"), item_id, make_view)
         except SynthesisError as exc:
             self.loop.run_state.fatal = str(exc)
             return Abort(str(exc))
         if outcome.explain is not None:
             return Deny(acceptance.explain_text(self.work.id, outcome.explain))
         if not outcome.accepted:
-            return Deny("submit 被拒：" + "；".join(outcome.reasons))
+            return Deny(f"{call.tool} 被拒：" + "；".join(outcome.reasons))
         return Allow()
 
     def ready_to_finish(self, history: History) -> bool:
@@ -398,7 +446,7 @@ class _SharedTool:
         gate = _Submitter(self.loop, work, "", work.materials, f"{self.name}#{self.loop.run_state.tool_calls}.", (), users, params, zone=zone)
         card = _task_text(self.loop, work, "", work.materials, f"【任务 {work.id}】", (), users, params, uris=uris)
         text = f"{zone_note}\n\n{card}" if zone_note else card
-        tools = [submit_tool([work.id]), gate.recall_tool(), *Reader(gate.readable, zone).tools(),
+        tools = [*submit_tools([work]), gate.recall_tool(), *Reader(gate.readable, zone).tools(),
                  *(self.loop.sources.tools if work.tool_categories else [])]
         child = ToolLoop(self.name, SUBLOOP_SYSTEM, tools, self.loop.client_for(self.name), completion_hook=gate,
                          hooks={"start": [gate], "pre_tool": [gate], "post_tool": [gate]},
@@ -933,9 +981,9 @@ class _LoopGate(_Base):
         return "依赖卡住，没有任务能往下做：" + "；".join(waiting)
 
     def tool_loop(self, name: str, notes: Sequence[str]) -> ToolLoop:
-        visible = [k for k, a in self.axes.items() if not a.automatic]
+        visible_works = [a for a in self.axes.values() if not a.automatic]
         uses_sources = self.is_case or any(a.tool_categories for a in self.axes.values())
-        tools = [submit_tool(visible or ["-"]), self.recall_tool(), *Reader(self.readable, self.zone).tools(),
+        tools = [*submit_tools(visible_works), self.recall_tool(), *Reader(self.readable, self.zone).tools(),
                  *(self.case.sources.tools if uses_sources else []),
                  *(self.case.shared_impl[t].tool() for t in sorted(self.shared))]
         self._notes = list(notes)
@@ -952,38 +1000,67 @@ class _LoopGate(_Base):
 
     def pre_tool(self, history: History, call: Call) -> PreDecision:
         self.history = history
-        if call.tool == SUBMIT:
+        if call.tool in SUBMIT_TOOLS:
             return self._submit(history, call)
         instances, shared = self.permissions()
         return self.gate_tool(call, instances, shared)
 
     def _submit(self, history: History, call: Call) -> PreDecision:
-        key, item_id, payload = call.args.get("task_id"), call.args.get("item_id"), call.args.get("payload")
+        visible_keys = [k for k, a in self.axes.items() if not a.automatic]
+        raw_key, raw_item, payload = call.args.get("task_id"), call.args.get("item_id"), call.args.get("payload")
         ledger = self.ledger
-        if key not in ledger.subs or not ledger.visible(key):
+        if raw_key in (None, ""):
+            if len(visible_keys) == 1:
+                key: Any = visible_keys[0]
+            else:
+                self._event("reject", "None", call, ("缺少必填参数 task_id",))
+                return Deny(f"{call.tool} 缺少必填参数 task_id；当前待交任务：{ledger.open_tasks()}")
+        else:
+            key = raw_key
+        if not isinstance(key, str) or key not in ledger.subs or not ledger.visible(key):
             self._event("reject", str(key), call, ("任务未出现或不可提交",))
             return Deny(f"任务 {key} 现在不能交：它还没出现，或不是需要你交的任务。当前待交：{ledger.open_tasks()}")
+        axis = self.axes[key]
+        if call.tool == SUBMIT:
+            if raw_item not in (None, ""):
+                reason = (
+                    f"submit 不接受 item_id；{key} 交单条分项请调 submit_item"
+                    if axis.submit == SUBMIT_PER_ITEM
+                    else f"{key} 一次交齐，不能带 item_id"
+                )
+                self._event("reject", key, call, (reason,), str(raw_item))
+                return Deny(f"submit（{key}）被拒：{reason}")
+            item_id: Optional[str] = None
+        else:
+            if axis.submit != SUBMIT_PER_ITEM:
+                reason = f"{key} 一次交齐，请调 submit，不能调 submit_item"
+                self._event("reject", key, call, (reason,), str(raw_item or ""))
+                return Deny(f"submit_item（{key}）被拒：{reason}")
+            if not isinstance(raw_item, str) or not raw_item.strip():
+                reason = "submit_item 缺少必填参数 item_id（必须是非空字符串）"
+                self._event("reject", key, call, (reason,))
+                return Deny(f"submit_item（{key}）被拒：{reason}")
+            item_id = raw_item
         later = [b for a, b in self.after if a == key]
         if any(ledger.state.get(k) != HIDDEN for k in later):
             self._event("reject", key, call, ("已锁：后面的任务已出现",), item_id or "")
             return Deny(f"任务 {key} 已锁：后面的任务已出现，上下文里有了它的材料，不能再改。当前待交：{ledger.open_tasks()}")
-        axis = self.axes[key]
         make_view = lambda stage, own: self.view(
             history, self.entries(key), own, stage, key,
             resource_entries=axis.resources, inlined=self.zone.inlined_names,
         )
         try:
-            outcome = acceptance.submit(axis, ledger.subs[key], payload, item_id or None, make_view)
+            outcome = acceptance.submit(axis, ledger.subs[key], payload, item_id, make_view)
         except SynthesisError as exc:
             self.case.run_state.fatal = str(exc)
             return Abort(str(exc))
         if outcome.explain is not None:
-            self._event("explain", key, call, (), item_id)
+            self._event("explain", key, call, (), item_id or "")
             return Deny(acceptance.explain_text(key, outcome.explain))
         if not outcome.accepted:
-            self._event("reject", key, call, outcome.reasons, item_id)
-            return Deny(f"submit（{key}{'/' + item_id if item_id else ''}）被拒：" + "；".join(outcome.reasons))
-        self._event("accept", key, call, (), item_id)
+            self._event("reject", key, call, outcome.reasons, item_id or "")
+            return Deny(f"{call.tool}（{key}{'/' + item_id if item_id else ''}）被拒：" + "；".join(outcome.reasons))
+        self._event("accept", key, call, (), item_id or "")
         if outcome.result is not None:
             self.accepted.append((key, outcome.result))
         return Allow()

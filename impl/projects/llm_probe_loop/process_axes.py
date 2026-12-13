@@ -405,7 +405,8 @@ def check_actual(axis: str, own: Mapping[str, Any], expected: Mapping[str, Any],
     got = [row["id"] for row in own["actual"]]
     if sorted(got) != sorted(ids) or len(set(got)) != len(got):
         problems.append(f"actual 的 id 必须与本应清单一一对应：本应 {ids}，实际 {got}")
-    u_ids = [row["id"] for row in own["unexpected"]]
+    unexpected_rows = list(own.get("unexpected") or [])
+    u_ids = [row["id"] for row in unexpected_rows]
     if len(set(u_ids)) != len(u_ids) or (set(u_ids) & set(ids)):
         problems.append(f"unexpected 的 id 不能重复，也不能与本应清单 id 重名：{u_ids}")
     expectation_ids = {e["expectation_id"] for e in expectations["expectations"]}
@@ -432,7 +433,7 @@ def check_actual(axis: str, own: Mapping[str, Any], expected: Mapping[str, Any],
         if row["verdict"] in QUOTED and not row.get("quotes"):
             problems.append(f"{row['id']} 判{row['verdict']}但没有引文" + ("（要引原文说明实际走的是哪条路）" if row["verdict"] == NOT_APPLICABLE else "（引不出原文就判无法核）"))
         problems += [json.dumps(b, ensure_ascii=False) for b in bad_quotes(row, resources)]
-    for row in own["unexpected"]:
+    for row in unexpected_rows:
         problems += _bad_attribution(axis, f"unexpected {row['id']}", row["attribution"])
         unknown_exp = [e for e in row["affected_expectations"] if e not in expectation_ids]
         if unknown_exp:
@@ -471,7 +472,8 @@ def actual_result(axis: str, own: Mapping[str, Any], expected: Mapping[str, Any]
                        "affected_expectations": list(r["affected_expectations"]),
                        "subcapability": [e["subcapability"]], "links": sorted(set(r.get("links") or [])),
                        "quotes": quotes, "output_refs": sorted({q["ref"] for q in quotes})})
-    for u in own["unexpected"]:
+    unexpected_rows = list(own.get("unexpected") or [])
+    for u in unexpected_rows:
         quotes = list(u.get("quotes") or [])
         issues.append({"problem_id": f"{axis}-P{len(issues) + 1}", "item_id": u["id"], "origin": "unexpected",
                        "expected": "本应清单未覆盖", "observed": u["observed"],
@@ -482,7 +484,7 @@ def actual_result(axis: str, own: Mapping[str, Any], expected: Mapping[str, Any]
     verdicts = [r["verdict"] for r in rows]
     kinds = [i["attribution"] for i in issues]
     counts = {MET: verdicts.count(MET), NOT_MET: verdicts.count(NOT_MET), UNCHECKABLE: verdicts.count(UNCHECKABLE),
-              "意外": len(own["unexpected"]), "问题·本轴": kinds.count("local"), "问题·上游": kinds.count("upstream"),
+              "意外": len(unexpected_rows), "问题·本轴": kinds.count("local"), "问题·上游": kinds.count("upstream"),
               "问题·未定位": kinds.count("unresolved"), "未覆盖": len(expected.get("not_covered") or []),
               "不适用": len(skipped)}
     if "local" in kinds:

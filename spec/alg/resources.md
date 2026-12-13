@@ -319,6 +319,7 @@ P2 只把交卷时的引用核对（`cite`）接上了 `ResourceTable`，推送�
   1. **任务卡对等展示**：在每个任务自己的任务卡里完整列出该任务的可见资源清单（不省略、不嵌正文）；
   2. **顶层公共区增量开放（`zone.push(uris)`）**：逐条强校验 `table.part(uri)` 存在（否则 fail-fast 报错），对比本 Loop 已开放范围算出新增 `delta`：
      - `delta` 为空：公共区本轮静默（不重推）；
+     - 本 Loop 首次开放某 `(type, scheme)` 的资源时，自动调 `TYPES[type].templates(scheme)`（与 `ResourceTable.templates()` 同源）提取其 MCP `ResourceTemplate`（`uriTemplate` 与 `description`）附在 `【resources】` 头部，使资源结构与模板地址边界由资源类型自描述注入，同 `(type, scheme)` 后续波次不重推；
      - `delta` 正文合计 `≤ loop_material_inline_chars`（缺省 20,000 字）：调 `TYPES[type].present` 从 `ResourceTable` 取正文，在消息顶部的 `【resources】` 公共资源区嵌入一次（`RecordSet.present` 按 `_meta["local.verifier/source"]` 将同记录内同源重复字段标为 `same_as`）；
      - `> loop_material_inline_chars`：调 `TYPES[type].catalog_entry`（基于 MCP `Resource` 描述符）输出统一目录，指引调 `read_material(name="resources", ids=[...])` 或 `search_material`。
 

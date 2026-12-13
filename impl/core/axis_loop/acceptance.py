@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -136,7 +137,11 @@ def submit(work: Work, state: Submissions, payload: Any, item_id: Optional[str],
         return Outcome(True)
 
     own = dict(payload)
-    problems = schema_errors(work.model_schema(), own)
+    model_schema = work.model_schema()
+    for prop_name, prop_schema in (model_schema.get("properties") or {}).items():
+        if prop_name not in own and isinstance(prop_schema, Mapping) and "default" in prop_schema:
+            own[prop_name] = copy.deepcopy(prop_schema["default"])
+    problems = schema_errors(model_schema, own)
     if per_item:
         own[work.items_field] = list(state.items.values())
     if not problems:

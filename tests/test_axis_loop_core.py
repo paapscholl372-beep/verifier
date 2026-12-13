@@ -544,3 +544,91 @@ def test_format_renders_baml_schema_without_raw_json_schema_wrappers():
     assert "不可添加未定义字段" in ca and 'carry: "yes" | "no" | "undecidable"' in ca
 
 
+def test_resource_zone_emits_mcp_template_descriptions_once_per_type_and_scheme():
+    """公共资源区首次开放某 (type, scheme) 资源时自动注入其 MCP ResourceTemplate 描述，后续同类型波次不重推，新 scheme 增量注入。"""
+    from impl.core.axis_loop.zone import ResourceZone
+    from impl.core.resources import ResourceTable
+
+    table = ResourceTable()
+    table.mount("trace://r1", "record_set",
+                {"id": "r1", "fields": {"input": {"status": "available", "value": "q1"}}}, name="r1")
+    table.mount("trace://r2", "record_set",
+                {"id": "r2", "fields": {"output": {"status": "available", "value": "a1"}}}, name="r2")
+    table.mount("kb://doc1", "record_set",
+                {"id": "doc1", "fields": {"body": {"status": "available", "value": "等待期 90 天"}}}, name="doc1")
+
+    zone = ResourceZone(table, inline_chars=50_000)
+    wave1 = zone.push(["trace://r1/fields/input"])
+    assert "trace://{+record}/fields/{field}" in wave1
+    assert "实际值在 value 下" in wave1
+
+    # 同 (record_set, trace) 第二波开放：不再重复输出 trace:// 模板说明
+    wave2 = zone.push(["trace://r2"])
+    assert "【resources（本轮新增开放）】" in wave2
+    assert "trace://{+record}/fields/{field}" not in wave2
+
+    # 新 scheme (record_set, kb) 首次开放：自动注入 kb:// 模板说明
+    wave3 = zone.push(["kb://doc1"])
+    assert "kb://{+record}/fields/{field}" in wave3
+
+
+def test_submit_tools_split_orthogonal_schemas_and_process_unexpected_defaults():
+    """1) 纯 once 任务集只产 submit（无 item_id）；含 per_item 任务集才产 submit_item 且 task_id 仅枚举 per_item 任务；
+    2) 单任务集 task_id 非必填，多任务集 task_id 必填；
+    3) 过程六轴实际轴省略 unexpected 时自动补 []，核心判断字段（如 delivered / actual）仍严格必填。
+    """
+    from impl.core.axis_loop import acceptance
+    from impl.core.axis_loop.loop import _format, submit_tools
+    from impl.projects.llm_probe_loop.eval_axes import definitions
+
+    defs = definitions()
+
+    # 1. 纯 once 单任务（trace_analysis）
+    ta_tools = submit_tools([defs.axes["trace_analysis"]])
+    assert [t.tool_id for t in ta_tools] == ["submit"]
+    assert "item_id" not in ta_tools[0].parameters["properties"]
+    assert ta_tools[0].parameters["required"] == ["payload"]
+
+    # 2. 纯 once 多任务（process 六轴）
+    proc_works = [defs.axes[k] for k in ("intent_understanding", "planning_routing", "model_capability")]
+    proc_tools = submit_tools(proc_works)
+    assert [t.tool_id for t in proc_tools] == ["submit"]
+    assert "item_id" not in proc_tools[0].parameters["properties"]
+    assert proc_tools[0].parameters["required"] == ["task_id", "payload"]
+
+    # 3. 混合 Loop（once + per_item）：挂 submit 与 submit_item，submit_item.task_id 仅限 per_item 任务
+    mixed_tools = submit_tools([defs.axes["fulfillment"], defs.axes["carryability"]])
+    assert [t.tool_id for t in mixed_tools] == ["submit", "submit_item"]
+    assert "item_id" not in mixed_tools[0].parameters["properties"]
+    assert mixed_tools[0].parameters["properties"]["task_id"]["enum"] == ["fulfillment", "carryability"]
+    assert mixed_tools[1].parameters["properties"]["task_id"]["enum"] == ["carryability"]
+    assert mixed_tools[1].parameters["required"] == ["task_id", "item_id", "payload"]
+    assert "expectation_id" in mixed_tools[1].parameters["properties"]["item_id"]["description"]
+    assert "submit_item(" in _format(defs.axes["carryability"])
+
+    # 4. 单任务 per_item Loop（carryability）：submit 与 submit_item 的 task_id 均非必填
+    carry_tools = submit_tools([defs.axes["carryability"]])
+    assert [t.tool_id for t in carry_tools] == ["submit", "submit_item"]
+    assert carry_tools[0].parameters["required"] == ["payload"]
+    assert carry_tools[1].parameters["required"] == ["item_id", "payload"]
+
+    # 5. 过程六轴省略 unexpected 时 schema 默认补 []，而缺 actual 或 fulfillment 缺 delivered 仍严格报错
+    iu = defs.axes["intent_understanding"]
+    assert "unexpected?:" in _format(iu)
+    fake_view = lambda stage, own: TaskView(
+        "intent_understanding", own,
+        {"result.intent_understanding_expected": {"expected": [], "not_covered": []},
+         "result.expectations": {"expectations": []}},
+        {}, [], stage,
+    )
+    out = acceptance.submit(iu, acceptance.Submissions(), {"actual": [], "reason": "无", "scope_note": "无"}, None, fake_view)
+    assert out.accepted and out.result["unexpected"] == []
+    bad_ff = acceptance.schema_errors(
+        defs.axes["fulfillment"].model_schema(),
+        {"reason": "r", "assessments": [{"expectation_id": "E1", "condition_status": "成立", "evidence": [], "claim_refs": [], "reason": "r"}]},
+    )
+    assert any("'delivered' is a required property" in e for e in bad_ff)
+
+
+
+

@@ -1514,7 +1514,8 @@
                 "attribution",
                 "affected_expectations"
               ]
-            }
+            },
+            "default": []
           },
           "reason": {
             "type": "string",
@@ -1667,7 +1668,6 @@
         },
         "required": [
           "actual",
-          "unexpected",
           "reason",
           "scope_note",
           "verdict",
@@ -1949,7 +1949,8 @@
                 "attribution",
                 "affected_expectations"
               ]
-            }
+            },
+            "default": []
           },
           "reason": {
             "type": "string",
@@ -2102,7 +2103,6 @@
         },
         "required": [
           "actual",
-          "unexpected",
           "reason",
           "scope_note",
           "verdict",
@@ -2384,7 +2384,8 @@
                 "attribution",
                 "affected_expectations"
               ]
-            }
+            },
+            "default": []
           },
           "reason": {
             "type": "string",
@@ -2537,7 +2538,6 @@
         },
         "required": [
           "actual",
-          "unexpected",
           "reason",
           "scope_note",
           "verdict",
@@ -2819,7 +2819,8 @@
                 "attribution",
                 "affected_expectations"
               ]
-            }
+            },
+            "default": []
           },
           "reason": {
             "type": "string",
@@ -2972,7 +2973,6 @@
         },
         "required": [
           "actual",
-          "unexpected",
           "reason",
           "scope_note",
           "verdict",
@@ -3254,7 +3254,8 @@
                 "attribution",
                 "affected_expectations"
               ]
-            }
+            },
+            "default": []
           },
           "reason": {
             "type": "string",
@@ -3407,7 +3408,6 @@
         },
         "required": [
           "actual",
-          "unexpected",
           "reason",
           "scope_note",
           "verdict",
@@ -3689,7 +3689,8 @@
                 "attribution",
                 "affected_expectations"
               ]
-            }
+            },
+            "default": []
           },
           "reason": {
             "type": "string",
@@ -3842,7 +3843,6 @@
         },
         "required": [
           "actual",
-          "unexpected",
           "reason",
           "scope_note",
           "verdict",

@@ -28,10 +28,12 @@ def ks_store(tmp_path, monkeypatch):
 
 def _submit(task, payload, item_id=None, seq=itertools.count()):
     args = {"task_id": task, "payload": payload}
+    tool_name = "submit"
     if item_id:
         args["item_id"] = item_id
+        tool_name = "submit_item"
     return {"id": f"call_{next(seq)}", "type": "function",
-            "function": {"name": "submit", "arguments": json.dumps(args, ensure_ascii=False)}}
+            "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)}}
 
 
 class _ScriptClient:

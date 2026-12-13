@@ -242,16 +242,20 @@ user     （post_batch 推送）【新任务 …】 / 【作废 …】 / 【撤�
 ```
 
 - 推送永远是追加一条新的 user 消息，不改写旧消息（中转站只有"新起一轮"才稳定命中前缀缓存，见 `report/process-axes-compare-20261009/CACHE-FINDINGS.md`）。
-- **工具列表在一个 loop 里从头到尾固定**（10-21 定）：`submit`、`recall(call_id)`、`read_material`、`search_material`（10-25 加）、这个 loop 里各任务选用的信息源的工具（按信息源暴露为 `<信息源>__<工具>`，加框架统一的 `mcp_read`、`mcp_find`；登记里指定的检查工具不暴露），加上各任务选用的被调用启动的 loop。工具定义排在请求的最前面，中途增减会让整个前缀缓存失效。这和 Claude Code 的 skill、延迟加载工具是同一种做法：固定一组通用工具，具体用法写进追加的消息里。某个信息源实例有哪些工具、怎么用，写在任务推送里。
+- **工具列表在一个 loop 里从头到尾固定**（10-21 定，12-13 按 `work.submit` 拆分正交提交工具）：`submit`、（仅当本 loop 含 `submit: per_item` 任务时挂载）`submit_item`、`recall(call_id)`、`read_material`、`search_material`（10-25 加）、这个 loop 里各任务选用的信息源的工具（按信息源暴露为 `<信息源>__<工具>`，加框架统一的 `mcp_read`、`mcp_find`；登记里指定的检查工具不暴露），加上各任务选用的被调用启动的 loop。工具定义排在请求的最前面，中途增减会让整个前缀缓存失效。这和 Claude Code 的 skill、延迟加载工具是同一种做法：固定一组通用工具，具体用法写进追加的消息里。某个信息源实例有哪些工具、怎么用，写在任务推送里。
 - 门禁：某个信息源类别还没被已出现的任务带进来，或者某个被调用启动的 loop 还没有已出现的任务选用，调用就直接拒绝，并说明原因。
 
-### 5.2 submit
+### 5.2 submit 与 submit_item（2026-12-13 按 `work.submit` 配置静态装配）
 
 ```json
-{"task_id": "fulfillment", "item_id": "E2", "payload": {...}}
+{"task_id": "fulfillment", "payload": {...}}
+{"task_id": "carryability", "item_id": "t1.E2", "payload": {...}}
 ```
 
-- `item_id` 只在 `per_item` 的任务上出现：带它是交一个分项，不带是收尾。`once` 的任务不能带。
+- 按本 loop 静态包含的可见任务 `work.submit`（`once` | `per_item`）派生两个职责正交的提交工具：
+  - `submit(task_id, payload)`：交 `once` 任务的完整结果，或 `per_item` 任务全部分项交完后的收尾；参数中不含 `item_id`（若误传 `item_id` 直接拒收）。
+  - `submit_item(task_id, item_id, payload)`：**仅当本 loop 包含 `submit: per_item` 任务时挂载**；`task_id` 的 `enum` 仅列本 loop 内的 `per_item` 任务，`item_id` 为必填非空字符串。
+- `task_id` 必填性与单任务缺省：本 loop 仅有 1 个可提交任务时，`task_id` 在工具 schema 中非必填，省略时自动绑定到该唯一任务（显式传了其他名字仍拒收）；本 loop 有多个可提交任务时 `task_id` 必填，漏传时明确回告缺少 `task_id` 及当前待交任务。
 - 交给一个已完成的任务，就是修改它：走同样的验收，通过后按 §5.4 让下游作废。
 
 ### 5.3 验收流水线（pre_tool 内依次执行；任一步不过就拒，并回告这一步的全部原因）

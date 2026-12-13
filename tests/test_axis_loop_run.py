@@ -137,9 +137,12 @@ def call(_tool, **args):
 
 
 def submit(task, payload, item_id=None):
-    args = {"task_id": task, "payload": payload}
+    args = {"payload": payload}
+    if task is not None:
+        args["task_id"] = task
     if item_id:
         args["item_id"] = item_id
+        return call("submit_item", **args)
     return call("submit", **args)
 
 
@@ -523,3 +526,70 @@ def test_optional_shared_loop_without_its_sources_is_withheld_and_said_so():
     from impl.core.axis_loop.loop import _LoopGate
     gate = _LoopGate(loop, "truth", {"truth": axes["truth"]}, None, "truth")
     assert "search" not in gate.shared and "search" not in {t.tool_id for t in gate.tool_loop("truth", []).tools}
+
+
+def test_submit_item_orthogonality_and_single_task_default_routing():
+    """1) 单任务 per_item Loop 中 submit_item 与 submit 省略 task_id 自动绑定唯一任务（F08 场景）；
+    2) 向 submit 误传 item_id 明确拒收；
+    3) 多任务 Loop 省略 task_id 明确报缺少必填参数 task_id（不再报任务 None 未出现）。
+    """
+    v = lambda *values: {"type": "string", "enum": list(values)}
+    reg = Registry([Material("case.x", obj(items=STRS), "输入", lambda case, ctx: {"items": ["E1", "E2"]})])
+    defs = parse({
+        "axes": {
+            "first": {"title": "甲", "loop": "multi", "output": obj(verdict=v("ok"), reason=TEXT)},
+            "second": {"title": "乙", "loop": "multi", "output": obj(verdict=v("ok"), reason=TEXT)},
+            "carry": {
+                "title": "承载", "loop": "carry", "materials": ["case.x.items[]"],
+                "submit": "per_item", "items_field": "rows", "item_key": "expectation_id",
+                "output": {
+                    "type": "object",
+                    "properties": {
+                        "verdict": {**v("ok"), "x-fill": "program"},
+                        "reason": TEXT,
+                        "rows": {
+                            "type": "array",
+                            "items": obj(expectation_id=TEXT, carry=v("yes", "no")),
+                        },
+                    },
+                    "required": ["verdict", "reason", "rows"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "loops": {
+            "main": {"start": "case"},
+            "multi": {"start": "ready"},
+            "carry": {"start": "ready"},
+        },
+    })
+    axes = dict(defs.axes)
+    axes["carry"] = type(axes["carry"])(**{**axes["carry"].__dict__, "code": Code(synthesize=lambda view: {"verdict": "ok"})})
+    defs = type(defs)(axes=axes, loops=defs.loops)
+
+    script = Script({
+        "multi": [
+            # 1) 多任务漏传 task_id + 2) 向 once 任务的 submit 误传 item_id
+            [call("submit", payload={"verdict": "ok", "reason": "r"}),
+             call("submit", task_id="first", item_id="E1", payload={"verdict": "ok", "reason": "r"})],
+            [submit("first", {"verdict": "ok", "reason": "一"}),
+             submit("second", {"verdict": "ok", "reason": "二"})],
+        ],
+        "carry": [
+            # 单任务 per_item：submit_item 与收尾 submit 均省略 task_id，同批一次通过
+            [call("submit_item", item_id="E1", payload={"carry": "yes"}),
+             call("submit_item", item_id="E2", payload={"carry": "no"}),
+             call("submit", payload={"reason": "全判完"})],
+        ],
+        "main": ["完成"],
+    }, ["multi", "carry"])
+
+    loop = AxisLoop(defs, ["first", "second", "carry"], MaterialTable(reg, {}), FakeSources(), script,
+                    Settings(llm_calls=10, tool_calls=20, seconds=30))
+    report = loop.run("case 头", LoopContext(trace_id="t", stage="axis_loop"))
+    assert report.status == "complete", report.reason
+    assert len(report.results["carry"]["rows"]) == 2
+    multi_msgs = [str(m.get("content")) for req in script.seen["multi"] for m in req if m.get("role") == "tool"]
+    assert any("缺少必填参数 task_id" in m and "任务 None" not in m for m in multi_msgs)
+    assert any("一次交齐，不能带 item_id" in m for m in multi_msgs)
+

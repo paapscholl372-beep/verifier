@@ -47,7 +47,12 @@ class RecordSet:
     def templates(self, scheme: str) -> list[ResourceTemplate]:
         return [ResourceTemplate(
             uriTemplate=f"{scheme}://{{+record}}/{FIELDS}/{{field}}", name="record-field", title="记录的一个字段",
-            description="某条记录 fields 下一个字段的内容；文本就是这条记录规范文本里该字段的那一段", mimeType=self.mime_type)]
+            description=(
+                "某条记录 fields 下一个字段的内容。记录结构：顶层除 id / fields 外为记录属性（如 name、kind、outcome，引用写记录地址）；"
+                "fields.<field> 为 {status, value, ...}，实际值在 value 下；模板地址 {+record}/fields/{field} 的文本即该字段的值对象 {...}"
+                "（不含外层字段名键），按字段地址引用时只从该对象内部（如 value）摘取。"
+            ),
+            mimeType=self.mime_type)]
 
     def resolve(self, uri: str) -> tuple[str, str] | None:
         """模板地址 → (记录地址, 记录正文里的节点)；不是本类型的模板地址返回 None。"""

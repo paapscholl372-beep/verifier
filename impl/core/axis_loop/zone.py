@@ -86,6 +86,7 @@ class ResourceZone:
         self._fields: dict[str, set[str]] = {}
         self._inlined_whole: set[str] = set()
         self._inlined_fields: dict[str, set[str]] = {}
+        self._shown_types: set[tuple[str, str]] = set()
         self._wave = 0
 
     @property
@@ -158,6 +159,19 @@ class ResourceZone:
 
         self._wave += 1
         title = f"【{ZONE_NAME}】" if self._wave == 1 else f"【{ZONE_NAME}（本轮新增开放）】"
+        new_types: list[tuple[str, str]] = []
+        for b, _ in delta:
+            key = (b.type, Address.parse(b.uri).scheme)
+            if key not in self._shown_types:
+                self._shown_types.add(key)
+                new_types.append(key)
+        tmpl_lines = [
+            f"- 资源模板 {t.uriTemplate}（{t.title or t.name}）：{t.description}"
+            for type_name, scheme in new_types
+            for t in TYPES[type_name].templates(scheme)
+            if t.description
+        ]
+        tmpl_note = ("资源类型说明（MCP ResourceTemplate）：\n" + "\n".join(tmpl_lines) + "\n") if tmpl_lines else ""
         presented = [TYPES[b.type].present(b, f) for b, f in delta]
         body_text = dump({"records": presented})
         if len(body_text) <= self.inline_chars:
@@ -167,7 +181,7 @@ class ResourceZone:
                 else:
                     self._inlined_fields.setdefault(b.uri, set()).update(f)
             guide = "公共资源区：以下资源正文已直接完整给出，无需再调 read_material 重读；各任务仅可引用自身「可见资源」列出的编号。"
-            return f"{title}\n{guide}\n{body_text}"
+            return f"{title}\n{tmpl_note}{guide}\n{body_text}"
 
         catalog = [TYPES[b.type].catalog_entry(b, f) for b, f in delta]
         payload = {
@@ -176,7 +190,7 @@ class ResourceZone:
             "catalog": catalog,
             "records": len(catalog),
         }
-        return f"{title}\n{dump(payload)}"
+        return f"{title}\n{tmpl_note}{dump(payload)}"
 
     def open_signature(self, block_uri: str) -> str:
         if block_uri in self._whole:
