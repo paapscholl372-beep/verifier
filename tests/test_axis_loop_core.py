@@ -406,8 +406,8 @@ def test_resource_zone_deduplicates_push_unlocks_deltas_and_blocks_unopened_fiel
     got_r1 = reader.read("resources", ids=["r1"])["records"][0]["content"]
     assert got_r1["fields"] == {"input": {"status": "available", "value": "查 P123"}}
     assert "不在当前已开放范围" in reader.read("resources", ids=["r1/fields/output"])["records"][0]["error"]
-    assert reader.search("resources", "P999")["hits"] == []
-    assert [h["id"] for h in reader.search("resources", "P123")["hits"]] == ["r1"]
+    assert reader.search("resources", ["P999"])["results"][0]["hits"] == []
+    assert [h["id"] for h in reader.search("resources", ["P123"])["results"][0]["hits"]] == ["r1"]
 
     # 同一开放状态下重复点名读 r1 → 短提示见上文，不重吐正文
     again = reader.read("resources", ids=["r1"])["records"][0]
@@ -473,7 +473,7 @@ def test_reader_goes_into_json_text_and_folds_2k_repeats_without_cross_record_ci
     reader = Reader(lambda: {}, zone)
 
     # JSON 字符串自动解开搜索与下钻
-    hit = reader.search("resources", "等待期")["hits"][0]
+    hit = reader.search("resources", ["等待期"])["results"][0]["hits"][0]
     assert hit["id"] == "call1" and hit["path"] == "fields/output/value/docs/0/body"
     assert reader.read("resources", ids=["call1"], path=hit["path"])["records"][0]["content"] == short_ans
     wrong = reader.read("resources", ids=["call1"], path="fields/output/value/nope")["records"][0]["error"]
@@ -628,6 +628,63 @@ def test_submit_tools_split_orthogonal_schemas_and_process_unexpected_defaults()
         {"reason": "r", "assessments": [{"expectation_id": "E1", "condition_status": "成立", "evidence": [], "claim_refs": [], "reason": "r"}]},
     )
     assert any("'delivered' is a required property" in e for e in bad_ff)
+
+
+def test_reader_search_multi_queries_key_path_and_case_insensitive():
+    """search_material 支持多词一次批量搜、大小写不敏感、JSON 键名与 path 节点级命中（不刷爆子孙路径）。"""
+    from impl.core.axis_loop.reader import Reader
+    from impl.core.axis_loop.zone import ResourceZone
+
+    table = _mount_records([
+        {
+            "id": "turn1/records/observations/13",
+            "fields": {
+                "level": {"status": "available", "value": "ERROR"},
+                "output": {
+                    "status": "available",
+                    "value": json.dumps({"clientNoteInfoList": [{"noteContent": "客户关注重疾险"}]}, ensure_ascii=False),
+                },
+            },
+        },
+    ])
+    zone = ResourceZone(table, inline_chars=100)
+    zone.push(["trace://turn1/records/observations/13"])
+
+    ordinary = {
+        "case.trace.{links, program_suspects, gaps}": {
+            "links": [
+                {"link_id": "L0", "turn": "turn1", "link_type": "tool_execution"},
+                {"link_id": "L1", "turn": "turn2", "link_type": "planning_routing", "facts": {"a": 1, "b": 2}},
+            ],
+            "program_suspects": [],
+            "gaps": [],
+        }
+    }
+    reader = Reader(lambda: ordinary, zone)
+
+    # 1) 公共资源区：一次批量搜多个词（大小写不敏感匹配值 ERROR、内层 JSON 键名 notecontent，同批同词大小写去重）
+    res_zone = reader.search("resources", ["error", "ERROR", "notecontent", "不存在的词"])
+    assert [r["query"] for r in res_zone["results"]] == ["error", "notecontent", "不存在的词"]
+    assert res_zone["results"][0]["total"] >= 1
+    assert any(h["path"] == "fields/level/value" and "ERROR" in h["snippet"] for h in res_zone["results"][0]["hits"])
+    assert res_zone["results"][1]["total"] == 1
+    assert res_zone["results"][1]["hits"][0]["path"] == "fields/output/value/clientNoteInfoList/0/noteContent"
+    assert res_zone["results"][1]["hits"][0]["snippet"] == "客户关注重疾险"
+    assert res_zone["results"][2] == {"query": "不存在的词", "hits": [], "total": 0}
+
+    # 2) 普通结构化材料：空数组键名 program_suspects 直接命中；路径 links/1 只命中该节点一次，不向子孙重复刷前缀
+    res_mat = reader.search("case.trace.{links, program_suspects, gaps}", ["program_suspects", "links/1"])
+    by_q = {r["query"]: r for r in res_mat["results"]}
+    assert by_q["program_suspects"]["total"] == 1
+    assert by_q["program_suspects"]["hits"][0] == {"id": "", "path": "program_suspects", "snippet": "[]"}
+    assert by_q["links/1"]["total"] == 1
+    assert by_q["links/1"]["hits"][0]["path"] == "links/1"
+    assert '"link_id": "L1"' in by_q["links/1"]["hits"][0]["snippet"]
+
+    # 3) 参数非法时明确报错（不留旧单字符串 fallback）
+    assert reader.search("resources", "error")["isError"] is True
+    assert reader.search("resources", ["  "])["isError"] is True
+
 
 
 

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Optional
 
@@ -28,6 +29,7 @@ READ_CHARS = 60_000         # 单条点名读取上限
 COLLECT_CHARS = 60_000      # 一次 read_material 调用合计上限
 REPEAT_CHARS = 2_000        # 跨记录重复折叠阈值（仅折叠系统提示词/长历史级大块，不折短输出）
 SEARCH_HITS = 12
+MAX_BATCH_SEARCH_HITS = 48
 SNIPPET_CHARS = 240
 
 
@@ -77,21 +79,36 @@ def drill(node: Any, path: str) -> Any:
     return node
 
 
-def _hits(node: Any, path: str, query: str):
-    """按字段找：(位置, 命中处前后的原文)；JSON 文本解开后逐个字段找。"""
+def _hits(node: Any, path: str, pattern: re.Pattern[str], *, has_slash: bool = False,
+          matched_here: bool = False):
+    """按字段值与 JSON 键名/路径大小写不敏感查找：(位置, 命中处前后的原文)；JSON 文本解开后逐层找。
+
+    容器键名或路径在当前节点命中时，产出该节点自身一条预览片段，子孙不再因继承父路径前缀重复刷出。
+    """
     node = _parsed(node)
-    if isinstance(node, Mapping):
-        for k, v in node.items():
-            yield from _hits(v, f"{path}/{k}" if path else str(k), query)
-    elif isinstance(node, list):
-        for i, v in enumerate(node):
-            yield from _hits(v, f"{path}/{i}" if path else str(i), query)
+    if isinstance(node, (Mapping, list)):
+        if matched_here:
+            yield path, dump(node)[:SNIPPET_CHARS]
+        pairs = node.items() if isinstance(node, Mapping) else enumerate(node)
+        for seg, v in pairs:
+            seg_text = str(seg)
+            child_path = f"{path}/{seg_text}" if path else seg_text
+            child_matched = (
+                bool(pattern.search(child_path) and not (path and pattern.search(path)))
+                if has_slash
+                else bool(pattern.search(seg_text))
+            )
+            yield from _hits(v, child_path, pattern, has_slash=has_slash, matched_here=child_matched)
     elif node is not None:
         text = node if isinstance(node, str) else dump(node)
-        at = text.find(query)
-        if at >= 0:
-            start = max(0, at - SNIPPET_CHARS // 3)
+        m = pattern.search(text)
+        if m is not None:
+            start = max(0, m.start() - SNIPPET_CHARS // 3)
             yield path, text[start:start + SNIPPET_CHARS]
+        elif matched_here:
+            yield path, text[:SNIPPET_CHARS]
+    elif matched_here:
+        yield path, "null"
 
 
 def _leaves(node: Any, path: str):
@@ -312,29 +329,49 @@ class Reader:
         rendered, _ = self._give(node, f"{name} 的 {path or '整段'}", path, start)
         return {"name": name, **({"path": path} if path else {}), **({"offset": start} if start else {}), **rendered}
 
-    def search(self, name: str, query: str) -> dict[str, Any]:
-        query = str(query or "").strip()
-        if not query:
-            return {"isError": True, "error": "query 不能为空"}
+    def search(self, name: str, queries: Sequence[str]) -> dict[str, Any]:
+        if not isinstance(queries, Sequence) or isinstance(queries, (str, bytes)):
+            return {"isError": True, "error": "queries 必须是非空字符串列表，如 queries=['关键词1', '关键词2']"}
+        cleaned: list[str] = []
+        seen_fold: set[str] = set()
+        for raw in queries:
+            q = str(raw or "").strip()
+            fold = q.casefold()
+            if q and fold not in seen_fold:
+                seen_fold.add(fold)
+                cleaned.append(q)
+        if not cleaned:
+            return {"isError": True, "error": "queries 不能为空"}
+        per_limit = max(3, min(SEARCH_HITS, MAX_BATCH_SEARCH_HITS // len(cleaned)))
         if name == ZONE_NAME:
             if self.zone is None or not self.zone.has_open:
                 return {"isError": True, "error": f"当前没有开放的公共资源（能读的：{self._available_names()}）"}
-            records = self.zone.iter_open_records()
-            hits = [
-                {"id": rec.get("id", ""), "path": at, "snippet": snippet}
-                for rec in records for at, snippet in _hits(rec, "", query)
-            ]
+            records = list(self.zone.iter_open_records())
+            results = []
+            for q in cleaned:
+                pat = re.compile(re.escape(q), re.IGNORECASE)
+                has_slash = "/" in q
+                hits = [
+                    {"id": rec.get("id", ""), "path": at, "snippet": snippet}
+                    for rec in records for at, snippet in _hits(rec, "", pat, has_slash=has_slash)
+                ]
+                results.append({"query": q, "hits": hits[:per_limit], "total": len(hits)})
             return {
-                "name": ZONE_NAME, "query": query, "hits": hits[:SEARCH_HITS], "total": len(hits),
+                "name": ZONE_NAME, "results": results,
                 "hint": f"片段不算读过正文，用 {READ}(name={ZONE_NAME!r}, ids=[id], path=path) 取回再引用",
             }
         values = self.readable()
         if name not in values:
             return {"isError": True, "error": f"{name} 不在当前能读的材料里（能读的：{self._available_names()}）"}
         value = values[name]
-        hits = [{"id": "", "path": at, "snippet": snippet} for at, snippet in _hits(value, "", query)]
+        results = []
+        for q in cleaned:
+            pat = re.compile(re.escape(q), re.IGNORECASE)
+            has_slash = "/" in q
+            hits = [{"id": "", "path": at, "snippet": snippet} for at, snippet in _hits(value, "", pat, has_slash=has_slash)]
+            results.append({"query": q, "hits": hits[:per_limit], "total": len(hits)})
         return {
-            "name": name, "query": query, "hits": hits[:SEARCH_HITS], "total": len(hits),
+            "name": name, "results": results,
             "hint": f"片段不算读过正文，用 {READ}(name={name!r}, path=path) 取回再引用",
         }
 
@@ -359,10 +396,21 @@ class Reader:
             ),
             VerifiableTool(
                 tool_id=SEARCH, execute_fn=self.search,
-                description=(f"在公共资源区（name={ZONE_NAME!r}）或大材料里逐字段按关键词搜索（自动解开内层 JSON 文本），"
-                             "返回命中的编号、字段位置 path 与片段；片段不算读过，要引用须先用 read_material 取回。"),
-                parameters={"type": "object", "properties": {
-                    "name": name, "query": {"type": "string", "description": "关键词"}},
-                    "required": ["name", "query"]},
+                description=(f"在公共资源区（name={ZONE_NAME!r}）或大材料里按多个关键词批量搜索（大小写不敏感，自动解开内层 JSON 文本，"
+                             "同时匹配字段值与 JSON 键名/path），按词返回命中的编号、字段位置 path 与片段；"
+                             "想搜多个词请放在 queries 列表里一次传齐；片段不算读过，要引用须先用 read_material 取回。"),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": name,
+                        "queries": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                            "description": "要搜索的关键词列表（可一次传多个词一起搜）",
+                        },
+                    },
+                    "required": ["name", "queries"],
+                },
             ),
         ]

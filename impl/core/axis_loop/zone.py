@@ -186,7 +186,7 @@ class ResourceZone:
         catalog = [TYPES[b.type].catalog_entry(b, f) for b, f in delta]
         payload = {
             "说明": (f"公共资源正文合计 {len(body_text)} 字（超过内联上限 {self.inline_chars} 字），这里给统一目录；"
-                    f"用 read_material(name={ZONE_NAME!r}, ids=[...]) 按 id 取正文，或 search_material(name={ZONE_NAME!r}, query=...) 按关键词找"),
+                    f"用 read_material(name={ZONE_NAME!r}, ids=[...]) 按 id 取正文，或 search_material(name={ZONE_NAME!r}, queries=[...]) 按多个关键词一次找"),
             "catalog": catalog,
             "records": len(catalog),
         }
