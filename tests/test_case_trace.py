@@ -75,3 +75,68 @@ def test_visible_follows_explicit_resource_uris_and_field_templates():
     assert field_only.cite(ROW["id"] + "/fields/output", "保单 P1").reason == "out_of_scope"
     assert field_only.cite(ROW["id"], "保单 P1").reason == "out_of_scope"
 
+
+def test_readers_emit_single_canonical_fields_and_present_verbatim_without_same_as():
+    """Langfuse / Agno 翻译后单条记录无同源重名字段，RecordSet.present 原样直出无 same_as。"""
+    from impl.core.resources import ResourceTable, TYPES
+    from impl.projects.llm_probe_loop.business_trace import open_reader
+
+    lf_snap = {
+        "provider": "langfuse",
+        "status": "succeeded",
+        "records": {
+            "trace": {"id": "T1", "name": "chat.turn", "input": {"q": "查保单"}, "output": {"a": "2张"}},
+            "observations": [
+                {"id": "o1", "type": "TOOL", "name": "tool.policy_search", "endTime": "2026-11-19T07:29:15Z",
+                 "input": {"query": "昌嘉航"}, "output": {"distinct_policies": 2}},
+                {"id": "o2", "type": "GENERATION", "name": "llm.call", "endTime": "2026-11-19T07:29:16Z",
+                 "input": [{"role": "user", "content": "查保单"}], "output": {"content": "2张"}},
+            ],
+        },
+    }
+    lf_reader = open_reader(lf_snap)
+    by_kind = {e["kind"]: e for e in lf_reader.entries}
+    assert "content" not in by_kind["runs"]["fields"] and set(by_kind["runs"]["fields"]) >= {"input", "output"}
+    tool_fields = by_kind["tool_calls"]["fields"]
+    assert {"arguments", "result"} <= set(tool_fields)
+    assert "input" not in tool_fields and "output" not in tool_fields
+
+    ag_snap = {
+        "provider": "agno",
+        "status": "succeeded",
+        "association": {"run_id": "R1"},
+        "records": {
+            "traces": [{"trace_id": "tr1", "run_id": "R1", "tree": [
+                {"id": "sp-llm", "type": "LLM", "name": "chat", "input": "{\"messages\":[]}", "output": "ok", "metadata": {}},
+                {"id": "sp-tool", "type": "TOOL", "name": "search", "input": "{\"q\":1}", "output": "{\"n\":2}",
+                 "metadata": {"parameters": {"q": 1}}},
+            ]}],
+            "raw_spans": [
+                {"trace_id": "tr1", "span_id": "sp-llm", "attributes": {
+                    "openinference.span.kind": "LLM", "input.value": "{\"messages\":[]}", "output.value": "ok",
+                    "llm.tools.0.tool.json_schema": "{\"name\":\"search\"}", "custom.tag": "v1",
+                }},
+            ],
+        },
+    }
+    ag_reader = open_reader(ag_snap)
+    ag_by_kind = {e["kind"]: e for e in ag_reader.entries}
+    assert "input" not in ag_by_kind["model_calls"]["fields"]
+    assert "exact_request" in ag_by_kind["model_calls"]["fields"]
+    assert ag_by_kind["model_calls"]["fields"]["tool_definitions"]["value"] == {
+        "llm.tools.0.tool.json_schema": "{\"name\":\"search\"}"
+    }
+    assert ag_by_kind["model_calls"]["fields"]["raw_attributes"]["value"] == {"custom.tag": "v1"}
+    assert "input" not in ag_by_kind["tool_calls"]["fields"] and "output" not in ag_by_kind["tool_calls"]["fields"]
+    assert {"arguments", "result"} <= set(ag_by_kind["tool_calls"]["fields"])
+
+    dossier = case_trace.build_dossier(SimpleNamespace(turn_records=[]), lf_snap)
+    table = ResourceTable()
+    for item in case_trace.resources(dossier):
+        table.mount(item["uri"], item["type"], item["body"], name=item["name"], meta=item.get("meta"))
+    tool_block = table.by_name("turn1/records/observations/0")
+    presented = TYPES["record_set"].present(tool_block)
+    assert "same_as" not in str(presented) and "omitted_keys_delivered_elsewhere" not in str(presented)
+    assert presented["fields"]["result"]["value"] == {"distinct_policies": 2}
+
+

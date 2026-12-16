@@ -168,6 +168,8 @@ def build_dossier(trace: Any, snapshot: Any) -> dict[str, Any]:
                 if "ref" in info:
                     evidence_ids.add(turn + info["ref"])
                     fields[name]["value"] = contents.add(resolve(reader.source, info["ref"]))
+                elif "value" in info:
+                    fields[name]["value"] = contents.add(info["value"])
             row = {**qualified({k: v for k, v in entry.items() if k not in {"fields", "id"}}),
                    "id": ident, "source_id": entry.get("id"), "turn": turn, "fields": fields}
             records.append(row)

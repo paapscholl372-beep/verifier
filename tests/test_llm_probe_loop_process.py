@@ -859,9 +859,7 @@ def test_off_map_link_belongs_only_to_its_link_type_axis_not_named_axes():
                 "name": "tool.policy_search",
                 "fields": {
                     "arguments": field({"bizno": "B1"}, "obs/14/in"),
-                    "input": field({"bizno": "B1"}, "obs/14/in"),
                     "result": field({"notes": "未提供 clientno"}, "obs/14/out"),
-                    "output": field({"notes": "未提供 clientno"}, "obs/14/out"),
                 },
             },
             {
@@ -901,9 +899,9 @@ def test_off_map_link_belongs_only_to_its_link_type_axis_not_named_axes():
                 "link_type": "context_memory",
                 "axes": ["context_memory", "knowledge_data", "tool_execution"],
                 "input_refs": ["obs/15/fields/output"],
-                "output_refs": ["obs/14/fields/output"],
+                "output_refs": ["obs/14/fields/result"],
                 "why": "内层返回封装为工具输出",
-                "source_refs": ["obs/15/fields/output", "obs/14/fields/output"],
+                "source_refs": ["obs/15/fields/output", "obs/14/fields/result"],
             },
         ],
     }
@@ -911,20 +909,19 @@ def test_off_map_link_belongs_only_to_its_link_type_axis_not_named_axes():
     views = {v["axis"]: v for v in res["views"]}
     assert [l["link_type"] for l in views["knowledge_data"]["links"]] == ["knowledge_data", "knowledge_data"]
     assert views["tool_execution"]["links"] == []
-    # knowledge_data 本应阶段绝不出现 obs/15/output、obs/14/result、obs/14/output
+    # knowledge_data 本应阶段绝不出现输出端字段
     kd_in = set(views["knowledge_data"]["input_uris"])
     assert "trace://obs/15/fields/output" not in kd_in
     assert "trace://obs/14/fields/result" not in kd_in
-    assert "trace://obs/14/fields/output" not in kd_in
     # 侦探点名的线索走 leads 进实际阶段 full_uris
-    assert "obs/14/fields/output" in views["knowledge_data"]["leads"]
-    assert "trace://obs/14/fields/output" in views["knowledge_data"]["full_uris"]
+    assert "obs/14/fields/result" in views["knowledge_data"]["leads"]
+    assert "trace://obs/14" in views["knowledge_data"]["full_uris"]
     assert "trace://obs/15/fields/output" in views["knowledge_data"]["full_uris"]
-    assert set(views["tool_execution"]["leads"]) == {"obs/14/fields/output", "obs/15/fields/output"}
+    assert set(views["tool_execution"]["leads"]) == {"obs/14/fields/result", "obs/15/fields/output"}
 
 
-def test_check_analysis_rejects_same_endpoint_or_alias_on_both_sides():
-    """单条表外环节的 input_refs 与 output_refs 不能写同一位置或同记录同一底层 ref 的别名。"""
+def test_check_analysis_rejects_same_endpoint_on_both_sides():
+    """单条表外环节的 input_refs 与 output_refs 不能写同一位置（含整条记录与自身字段重叠）。"""
     from impl.projects.llm_probe_loop.process_axes import check_analysis
 
     trace = {
@@ -938,7 +935,6 @@ def test_check_analysis_rejects_same_endpoint_or_alias_on_both_sides():
                 "fields": {
                     "arguments": {"status": "available", "ref": "obs/20/in", "value": {}},
                     "result": {"status": "available", "ref": "obs/20/out", "value": {}},
-                    "output": {"status": "available", "ref": "obs/20/out", "value": {}},
                     "metadata": {"status": "available", "ref": "obs/20/meta", "value": {}},
                 },
             }],
@@ -952,15 +948,15 @@ def test_check_analysis_rejects_same_endpoint_or_alias_on_both_sides():
         }],
     }
     read_all = {("obs/20", "")}
-    assert check_analysis(trace, mk(["obs/20/fields/arguments"], ["obs/20/fields/output"]), read_all) == []
+    assert check_analysis(trace, mk(["obs/20/fields/arguments"], ["obs/20/fields/result"]), read_all) == []
     errs_same = "\n".join(check_analysis(trace, mk(["obs/20/fields/metadata"], ["obs/20/fields/metadata"]), read_all))
     assert "同一个位置不能既是输入端又是输出端" in errs_same
-    errs_alias = "\n".join(check_analysis(trace, mk(["obs/20/fields/result"], ["obs/20/fields/output"]), read_all))
-    assert "同一个位置不能既是输入端又是输出端" in errs_alias
+    errs_whole = "\n".join(check_analysis(trace, mk(["obs/20"], ["obs/20/fields/result"]), read_all))
+    assert "同一个位置不能既是输入端又是输出端" in errs_whole
 
 
-def test_input_view_strips_same_ref_output_aliases_and_preserves_kept_alias_body():
-    """同记录同底层 ref 的 result 与 output：只摘一个时另一个一并摘除；下游显式把其中一个作输入时保留正文不悬空 same_as。"""
+def test_input_view_strips_output_fields_and_keeps_explicit_downstream_input():
+    """input_view 只留显式声明在输入端的字段；上游输出被同轴下游显式作输入时保留完整正文。"""
     from impl.projects.llm_probe_loop.process_axes import input_view
 
     dossier = {
@@ -972,8 +968,7 @@ def test_input_view_strips_same_ref_output_aliases_and_preserves_kept_alias_body
                 "kind": "messages",
                 "turn": "turn1",
                 "fields": {
-                    "input": {"status": "available", "ref": "msg/1/in", "value": "问题"},
-                    "output": {"status": "available", "ref": "msg/1/out", "value": "SECRET_OUT"},
+                    "content": {"status": "available", "ref": "msg/1/in", "value": "问题"},
                     "result": {"status": "available", "ref": "msg/1/out", "value": "SECRET_OUT"},
                 },
             },
@@ -985,21 +980,19 @@ def test_input_view_strips_same_ref_output_aliases_and_preserves_kept_alias_body
             },
         ],
     }
-    # 1) messages 会展开整条记录字段：link 只声明摘 result 时，同底层 ref 的 output 也一起摘掉
     l1 = {"link_id": "L1", "link_type": "tool_execution", "turn": "turn1",
-          "input": [{"ref": "msg/1", "field": "input"}], "output": [{"ref": "msg/1", "field": "result"}]}
+          "input": [{"ref": "msg/1", "field": "content"}], "output": [{"ref": "msg/1", "field": "result"}]}
     v1 = input_view(dossier, [l1])
-    assert set(v1["records"][0]["fields"]) == {"input"}
+    assert set(v1["records"][0]["fields"]) == {"content"}
 
-    # 2) 上游摘 output、同轴下游显式把 result 当输入（keep 胜出）：只留 result 且正文不丢（不留悬空 same_as）
     l2 = {"link_id": "L2", "link_type": "tool_execution", "turn": "turn1",
-          "input": [{"ref": "msg/1", "field": "input"}], "output": [{"ref": "msg/1", "field": "output"}]}
+          "input": [{"ref": "msg/1", "field": "content"}], "output": [{"ref": "msg/1", "field": "result"}]}
     l3 = {"link_id": "L3", "link_type": "tool_execution", "turn": "turn1",
           "input": [{"ref": "msg/1", "field": "result"}], "output": [{"ref": "step/2", "field": "output"}]}
     v2 = input_view(dossier, [l2, l3])
     rec_fields = {r["id"]: r["fields"] for r in v2["records"]}["msg/1"]
-    assert set(rec_fields) == {"input", "result"}
-    assert "value" in rec_fields["result"] and "same_as" not in rec_fields["result"]
+    assert set(rec_fields) == {"content", "result"}
+    assert "value" in rec_fields["result"]
 
 
 def test_project_requirements_and_user_turns_keep_multi_turn_history_despite_mock_message():

@@ -257,7 +257,7 @@ P1 的 `local.verifier/roles` 不再写：输入端 / 输出端是评测环节�
 - **提交格式**：`quotes[].ref` 的说明改为"出处（层级与写法见系统规则 4）：记录编号，或 记录编号/fields/字段名"；`quotes[].quote` 改为"从出处逐字摘出的短句（一般 40 字以内），照原文显示的样子抄（见系统规则 4）"。
 - **校验**（`process_axes.py`，六个轴的 `checks.py` 调用处）：`record_texts` / `bad_quotes` 换成逐条 `view.resources.cite(ref, quote)`。被拒原因：`no_address` → "出处不存在"（`address` 为 `None` 也算）；`out_of_scope` → "这条记录不在本轴材料里"；`not_found` → "出处里找不到这段原文" + 最接近的一段。提示原文里的字段名用材料里的字段名。
 - **输入端 / 输出端**：P2 只如实报出 `places`（落在哪个字段），不判"一条引用够不够"（需求 §6）。
-- **材料展示**（`business_trace/materials.py` `material_view`）：字段不再带 `ref`，记录不再带与 `id` 重复的 `ref`；`same_as`、`omitted_keys_delivered_elsewhere` 等其余照旧。程序内部的取值、按来源去重、证据编号照用 `ref`（来自案卷，不经展示）。
+- **材料展示**（`business_trace/materials.py` `material_view`）：信息源翻译器对同一份原始数据只产出唯一规范字段名（如工具调用统一为 `arguments / result`，不再并存同源重名的 `input / output`），字段不再带 `ref`，记录不再带与 `id` 重复的 `ref`，展示层不做 `same_as` 或 `omitted_keys_delivered_elsewhere` 字段替换。程序内部的取值与溯源照用案卷里的 `ref`（不经展示）。
 
 ### 10.7 合回时要写进的正式文档（2026-11-05 已写）
 
@@ -320,7 +320,7 @@ P2 只把交卷时的引用核对（`cite`）接上了 `ResourceTable`，推送�
   2. **顶层公共区增量开放（`zone.push(uris)`）**：逐条强校验 `table.part(uri)` 存在（否则 fail-fast 报错），对比本 Loop 已开放范围算出新增 `delta`：
      - `delta` 为空：公共区本轮静默（不重推）；
      - 本 Loop 首次开放某 `(type, scheme)` 的资源时，自动调 `TYPES[type].templates(scheme)`（与 `ResourceTable.templates()` 同源）提取其 MCP `ResourceTemplate`（`uriTemplate` 与 `description`）附在 `【resources】` 头部，使资源结构与模板地址边界由资源类型自描述注入，同 `(type, scheme)` 后续波次不重推；
-     - `delta` 正文合计 `≤ loop_material_inline_chars`（缺省 20,000 字）：调 `TYPES[type].present` 从 `ResourceTable` 取正文，在消息顶部的 `【resources】` 公共资源区嵌入一次（`RecordSet.present` 按 `_meta["local.verifier/source"]` 将同记录内同源重复字段标为 `same_as`）；
+     - `delta` 正文合计 `≤ loop_material_inline_chars`（缺省 20,000 字）：调 `TYPES[type].present` 从 `ResourceTable` 取正文，在消息顶部的 `【resources】` 公共资源区嵌入一次（开放的各字段原样输出规范正文，保证与 `cite` 核对文本逐字一致）；
      - `> loop_material_inline_chars`：调 `TYPES[type].catalog_entry`（基于 MCP `Resource` 描述符）输出统一目录，指引调 `read_material(name="resources", ids=[...])` 或 `search_material`。
 
 ### 11.3 读取与截断策略（`impl/core/axis_loop/reader.py`）

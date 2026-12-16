@@ -79,8 +79,12 @@ class LangfuseReader(TraceReader):
             if typ not in {"GENERATION", "EMBEDDING", "TOOL", "RETRIEVER", "EVENT",
                            "AGENT", "CHAIN", "SPAN", "GUARDRAIL", "EVALUATOR"}:
                 unknown.append(typ)
-            fields = {"input": "input", "output": "output", "start_time": "startTime", "end_time": "endTime",
-                      "metadata": "metadata", "level": "level", "status_message": "statusMessage"}
+            if kind == "tool_calls":
+                fields = {"arguments": "input", "result": "output", "start_time": "startTime", "end_time": "endTime",
+                          "metadata": "metadata", "level": "level", "status_message": "statusMessage"}
+            else:
+                fields = {"input": "input", "output": "output", "start_time": "startTime", "end_time": "endTime",
+                          "metadata": "metadata", "level": "level", "status_message": "statusMessage"}
             metadata = {"id": row["id"], "name": row.get("name"), "scope": "current",
                         "run_id": trace.get("id"), "parent_ref": parent, "ordinal": i,
                         "representation": "observation", "observation_type": typ,
@@ -110,7 +114,6 @@ class LangfuseReader(TraceReader):
                         metadata["run_id"] = ancestor
                         break
                     ancestor = owner.get("parentObservationId")
-                fields.update(arguments="input", result="output")
                 if row.get("level") == "ERROR":
                     fields["error"] = "statusMessage" if row.get("statusMessage") else "level"
                 metadata["pairing"] = {"status": "single_record", "reason": "同一 observation 保存输入与输出；不推断与模型请求的配对"}
@@ -146,12 +149,13 @@ class LangfuseReader(TraceReader):
             entry = by_ref.get(ref)
             if entry is None:
                 continue
-            fields = {name: entry["fields"].get(name, {}).get("status") for name in ("input", "output")}
+            pair = ("arguments", "result") if entry.get("kind") == "tool_calls" else ("input", "output")
+            fields = {name: entry["fields"].get(name, {}).get("status") for name in pair}
             if all(status == "missing" for status in fields.values()):
                 metadata = row.get("metadata")
                 attributes = metadata.get("attributes", {}) if isinstance(metadata, Mapping) else {}
                 kept = sorted(k for k in attributes if not str(k).startswith("langfuse.")) if isinstance(attributes, Mapping) else []
-                items.append({"ref": ref, "name": row.get("name"), "field": ["input", "output"], "kind": "not_recorded",
+                items.append({"ref": ref, "name": row.get("name"), "field": list(pair), "kind": "not_recorded",
                               "why": "这一步只记了结构，没有记录输入输出内容", "recorded_attributes": kept})
                 continue
             for name, status in fields.items():
@@ -160,7 +164,7 @@ class LangfuseReader(TraceReader):
         return items
 
     def _trace(self, trace, ref, scope):
-        self.add("runs", ref, fields={"input": "input", "content": "output", "output": "output",
+        self.add("runs", ref, fields={"input": "input", "output": "output",
                  "start_time": "timestamp", "metadata": "metadata", "tags": "tags",
                  "session_id": "sessionId", "user_id": "userId", "scores": "scores"},
                  id=trace["id"], run_id=trace["id"], name=trace.get("name"), scope=scope,

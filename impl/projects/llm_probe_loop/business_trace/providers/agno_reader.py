@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from typing import Any, Mapping
 
-from ..reader import TraceReader, _epoch_sort, _tally, pointer, resolve
+from ..reader import TraceReader, _epoch_sort, _tally, pointer, redact, resolve
 
 _PAIR_TOLERANCE_S = 5.0
 # Agno 3.0.6 流式 Workflow 下步骤执行器运行的 status 语义（来源见 _run 内注释）。
@@ -137,7 +137,7 @@ class AgnoReader(TraceReader):
             "model_calls": {
                 "records": len(model),
                 "reconstructed_input": _tally(model, "reconstructed_input"),
-                "input_status": self._field_status(model, "input"),
+                "input_status": self._field_status(model, "exact_request"),
                 "output_status": self._field_status(model, "output"),
             },
             "tool_calls": {
@@ -307,28 +307,50 @@ class AgnoReader(TraceReader):
             if entry is None:
                 kind = attrs.get("openinference.span.kind")
                 group = "model_calls" if kind == "LLM" else "tool_calls" if kind == "TOOL" else "steps"
-                self.add(group, ref, fields={"attributes": "attributes"}, id=span.get("span_id"), name=span.get("name"),
+                self.add(group, ref, fields={}, id=span.get("span_id"), name=span.get("name"),
                          trace_id=span.get("trace_id"), run_id=self.snapshot.get("association", {}).get("run_id"),
                          scope="current", representation="sqlite_span")
                 entry = self.entries[-1]
             entry["raw_ref"] = ref
             entry["parent_span_id"] = span.get("parent_span_id")
-            entry["fields"]["raw_attributes"] = self.field(pointer(ref, "attributes"))
-            mapping = {
-                "input": "input.value", "output": "output.value", "model": "llm.model_name", "provider": "llm.provider",
-                "invocation_parameters": "llm.invocation_parameters", "tool_definitions": "llm.tools",
-                "input_messages": "llm.input_messages", "output_messages": "llm.output_messages",
-                "input_tokens": "llm.token_count.prompt", "output_tokens": "llm.token_count.completion",
-                "cache_read_tokens": "llm.token_count.prompt_details.cache_read",
-                "tool_description": "tool.description", "arguments": "tool.parameters",
-            }
+            ekind = entry["kind"]
+            if ekind == "tool_calls":
+                arg_key = "tool.parameters" if "tool.parameters" in attrs else "input.value"
+                mapping = {"arguments": arg_key, "result": "output.value", "tool_description": "tool.description"}
+                covered_prefixes = ("openinference.span.kind", "input.value", "output.value", "tool.parameters", "tool.description")
+            elif ekind == "model_calls":
+                mapping = {
+                    "output": "output.value", "model": "llm.model_name", "provider": "llm.provider",
+                    "invocation_parameters": "llm.invocation_parameters", "tool_definitions": "llm.tools",
+                    "input_messages": "llm.input_messages", "output_messages": "llm.output_messages",
+                    "input_tokens": "llm.token_count.prompt", "output_tokens": "llm.token_count.completion",
+                    "cache_read_tokens": "llm.token_count.prompt_details.cache_read",
+                }
+                covered_prefixes = (
+                    "openinference.span.kind", "input.value", "output.value", "llm.model_name", "llm.provider",
+                    "llm.invocation_parameters", "llm.tools", "llm.input_messages", "llm.output_messages",
+                    "llm.token_count.prompt", "llm.token_count.completion", "llm.token_count.prompt_details.cache_read",
+                )
+            else:
+                mapping = {"input": "input.value", "output": "output.value"}
+                covered_prefixes = ("openinference.span.kind", "input.value", "output.value")
             for name, key in mapping.items():
                 if key in attrs:
                     entry["fields"][name] = self.field(pointer(pointer(ref, "attributes"), key))
+            if ekind == "model_calls":
+                entry["fields"]["exact_request"] = self._exact_request(pointer(pointer(ref, "attributes"), "input.value"))
+                if "tool_definitions" not in entry["fields"]:
+                    tool_defs = {k: redact(v) for k, v in attrs.items() if str(k).startswith("llm.tools.")}
+                    if tool_defs:
+                        entry["fields"]["tool_definitions"] = {"status": "available", "value": tool_defs}
+            rest = {
+                k: redact(v) for k, v in attrs.items()
+                if not any(str(k) == p or str(k).startswith(p + ".") for p in covered_prefixes)
+            }
+            if rest:
+                entry["fields"]["raw_attributes"] = {"status": "available", "value": rest}
             for key in ("status_code", "status_message", "duration_ms", "start_time", "end_time"):
                 entry["fields"][key] = self.field(pointer(ref, key))
-            if entry["kind"] == "model_calls":
-                entry["fields"]["exact_request"] = self._exact_request(pointer(pointer(ref, "attributes"), "input.value"))
 
     def _steps(self, steps: Any, path: str, meta: dict[str, Any]) -> None:
         if not isinstance(steps, list):
@@ -357,17 +379,21 @@ class AgnoReader(TraceReader):
             ref = pointer(path, i)
             kind = str(span.get("type") or "").upper()
             group = "model_calls" if kind == "LLM" else "tool_calls" if kind == "TOOL" else "steps"
+            metadata = span.get("metadata")
             fields: dict[str, Any] = {
-                "input": "input", "output": "output", "status": "status", "error": "error",
+                "status": "status", "error": "error",
                 "start_time": "start_time", "end_time": "end_time", "metadata": "metadata", "extra_data": "extra_data",
             }
             if kind == "LLM":
-                fields.update({"model": ("metadata", "model"), "input_tokens": ("metadata", "input_tokens"),
+                fields.update({"output": "output", "model": ("metadata", "model"),
+                               "input_tokens": ("metadata", "input_tokens"),
                                "output_tokens": ("metadata", "output_tokens")})
             elif kind == "TOOL":
-                fields.update({"arguments": ("metadata", "parameters"), "result": "output"})
+                arg_src = ("metadata", "parameters") if isinstance(metadata, Mapping) and "parameters" in metadata else "input"
+                fields.update({"arguments": arg_src, "result": "output"})
+            else:
+                fields.update({"input": "input", "output": "output"})
             extra: dict[str, Any] = {}
-            metadata = span.get("metadata")
             if kind in {"AGENT", "TEAM"} and isinstance(metadata, Mapping) and metadata.get("run_id"):
                 extra["agent_run_id"] = str(metadata["run_id"])
             self.add(group, ref, id=span.get("id"), name=span.get("name"), representation="span",

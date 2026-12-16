@@ -90,10 +90,8 @@ def axis_links(axis: str, links: list[Mapping[str, Any]], suspects: list[Mapping
     return out
 
 
-def _expand_ends(
-    rows: Mapping[str, Mapping[str, Any]], ends: list[Mapping[str, Any]], *, aliases: bool = True
-) -> set[tuple[str, str]]:
-    """端点展开到 (rid, field)：不写字段展开成该记录全部字段；aliases=True 时同记录同一底层 ref 的别名字段（如 result 与 output）一并算上。"""
+def _expand_ends(rows: Mapping[str, Mapping[str, Any]], ends: list[Mapping[str, Any]]) -> set[tuple[str, str]]:
+    """端点展开到 (rid, field)：不写字段展开成该记录全部字段。"""
     out: set[tuple[str, str]] = set()
     for end in ends:
         rid, field = end["ref"], end.get("field", "")
@@ -103,16 +101,13 @@ def _expand_ends(
             out.update((rid, name) for name in row_fields)
             continue
         out.add((rid, field))
-        src = (row_fields.get(field) or {}).get("ref") if aliases else None
-        if src:
-            out.update((rid, name) for name, info in row_fields.items() if info.get("ref") == src)
     return out
 
 
 def input_view(dossier: Mapping[str, Any], links: list[Mapping[str, Any]]) -> dict[str, Any]:
     """本应只看的材料：除静态定义（definitions）外，只保留本轴环节显式声明在输入端的字段；空记录整条删掉。"""
     rows = {r["id"]: r for r in dossier.get("records") or []}
-    keep = _expand_ends(rows, [end for link in links for end in link.get("input") or []], aliases=False)
+    keep = _expand_ends(rows, [end for link in links for end in link.get("input") or []])
     view = copy.deepcopy(material_view(dossier, links, []))
     kept_records = []
     for rec in view.get("records") or []:
@@ -125,15 +120,8 @@ def input_view(dossier: Mapping[str, Any], links: list[Mapping[str, Any]]) -> di
             if (rid, "") in keep:
                 kept_records.append(rec)
             continue
-        gone = [n for n in fields if (rid, n) not in keep]
-        if gone:
-            gone_set = set(gone)
-            for name, info in list(fields.items()):
-                target = info.get("same_as") if isinstance(info, Mapping) else None
-                if name not in gone_set and target in gone_set and target in fields:
-                    fields[name] = dict(fields[target])
-            for name in gone:
-                fields.pop(name)
+        for name in [n for n in fields if (rid, n) not in keep]:
+            fields.pop(name)
         if fields:
             kept_records.append(rec)
     view["records"] = kept_records
