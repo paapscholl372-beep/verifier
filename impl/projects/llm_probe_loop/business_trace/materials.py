@@ -44,8 +44,7 @@ def _split_ref(raw: str) -> tuple[str, str]:
     return (rec, field) if sep and field else (text, "")
 
 
-def material_view(dossier: Mapping[str, Any], links: list[Mapping[str, Any]],
-                  suspects: list[Mapping[str, Any]], *, extra_refs: list[str] = ()) -> dict[str, Any]:
+def material_view(dossier: Mapping[str, Any], links: list[Mapping[str, Any]], *, extra_refs: list[str] = ()) -> dict[str, Any]:
     rows = {r["id"]: r for r in dossier.get("records", [])}
     sources = {r["id"]: r for r in dossier.get("sources", [])}
     contents = dossier.get("contents", {})
@@ -81,15 +80,6 @@ def material_view(dossier: Mapping[str, Any], links: list[Mapping[str, Any]],
                     for extra_field in ("invocation_parameters", "tool_definitions"):
                         if extra_field in row_fields:
                             fields[ref].add(extra_field)
-    link_ids = {l["link_id"] for l in links}
-    for suspect in suspects:
-        if suspect.get("link_id") in link_ids:
-            for raw in suspect.get("source_refs", []):
-                # A model call is judged against its own input. An external suspect
-                # source is a lead, not permission to add unseen rules to that input.
-                if not suspect["link_id"].startswith("model_capability:"):
-                    rec, field = _split_ref(raw)
-                    fields.setdefault(rec, set()).add(field)
     for raw in extra_refs:
         rec, field = _split_ref(raw)
         fields.setdefault(rec, set()).add(field)

@@ -147,7 +147,7 @@ def pushed_expected(messages, payload=expected):
 
 
 def routes():
-    return {"trace_analysis": [[submit("trace_analysis", {"existing_link_suspects": [], "new_link_suspects": []})]],
+    return {"trace_analysis": [[submit("trace_analysis", {"existing_links": [], "new_links": []})]],
             "process_expected": pushed_expected,
             # 第一次交收到程序算出的轴级结论（说明回合），看过后原样再交
             "process": [lambda: [submit(a, actual(a)) for a in PROCESS_AXES]] * 2}
@@ -387,10 +387,17 @@ def test_expected_stage_gets_neither_link_facts_nor_detective_reasons():
     for axis in PROCESS_AXES:
         entries = " ".join(defs.axes[f"{axis}_expected"].materials)
         assert "facts" not in entries and "basis" not in entries and "leads" not in entries and ".full" not in entries
-    from impl.projects.llm_probe_loop.process_axes import axis_links
-    off_map = [{"link_id": "new:0", "link_type": "tool_execution", "axes": ["tool_execution"], "off_map": True,
-                "why": ["函数里藏着一次后端调用，返回为空"], "input_refs": ["a"], "output_refs": ["b"]}]
-    assert "返回为空" not in json.dumps(axis_links("tool_execution", [], off_map), ensure_ascii=False)
+    from impl.projects.llm_probe_loop.process_axes import analysis_result
+    trace = {"dossier": {"records": [{"id": "a", "kind": "steps", "turn": "turn1", "fields": {"input": {"status": "available", "value": "in"}}},
+                                     {"id": "b", "kind": "steps", "turn": "turn1", "fields": {"output": {"status": "available", "value": "out"}}}],
+                         "contents": {}, "sources": []},
+             "links": [], "program_suspects": [], "coverage": []}
+    out = analysis_result(trace, {"existing_links": [], "new_links": [{
+        "link_type": "tool_execution", "axes": ["tool_execution"],
+        "input_refs": ["a/fields/input"], "output_refs": ["b/fields/output"], "why": "函数里藏着一次后端调用，返回为空",
+    }]})
+    views_text = json.dumps(out["views"], ensure_ascii=False)
+    assert "返回为空" not in views_text
 
 
 def test_needs_external_not_met_is_sent_back_not_rewritten():
@@ -429,70 +436,148 @@ def test_met_needs_a_quote_that_is_in_the_record():
 
 
 def test_detective_routes_a_record_to_every_axis_it_names():
-    """侦探偏召回：点名的轴都拿到这个环节的线索（加上环节类型本身对应的轴）；环节本身只归它的类型对应的轴。"""
-    from impl.projects.llm_probe_loop.process_axes import axis_links, merge_suspects
+    """侦探偏召回：环节本身只归它的 link_type 所属轴；额外点名的轴只开放 full_uris 阅读权限，不串环节、不带 leads。"""
+    from impl.projects.llm_probe_loop.process_axes import analysis_result
 
-    table = {"tool_execution:x": {"link_id": "tool_execution:x", "link_type": "tool_execution",
-                                  "input": [{"ref": "r1"}], "output": [{"ref": "r1"}]}}
-    suspects = merge_suspects(
-        [], [{"link_id": "tool_execution:x", "why": "w", "source_refs": ["r1"], "axes": ["model_capability"]}],
-        [{"link_type": "tool_execution", "axes": ["knowledge_data"], "input_refs": ["r2/fields/input"], "output_refs": ["r3/fields/output"],
-          "why": "后端返回", "source_refs": ["r3/fields/output"]}], table)
-    assert suspects[0]["axes"] == ["tool_execution", "model_capability"]
-    assert suspects[1]["axes"] == ["tool_execution", "knowledge_data"]
-    assert axis_links("knowledge_data", [], suspects) == []
-    assert [l["link_id"] for l in axis_links("tool_execution", [], suspects)] == [suspects[1]["link_id"]]
+    rec = lambda i, f, text: {"id": i, "kind": "steps", "turn": "turn1", "fields": {f: {"status": "available", "value": text}}}
+    trace = {
+        "dossier": {"records": [rec("r1", "arguments", "q"), rec("r1_out", "result", "ans"),
+                                rec("r2", "input", "in2"), rec("r3", "output", "out3")],
+                    "contents": {}, "sources": []},
+        "links": [{"link_id": "tool_execution:x", "link_type": "tool_execution", "turn": "turn1",
+                   "input": [{"ref": "r1", "field": "arguments"}], "output": [{"ref": "r1_out", "field": "result"}]}],
+        "program_suspects": [], "coverage": [],
+    }
+    res = analysis_result(trace, {
+        "existing_links": [{"link_id": "tool_execution:x", "input_refs": [], "output_refs": ["r1_out/fields/result"],
+                            "why": "w", "axes": ["model_capability"]}],
+        "new_links": [{"link_type": "tool_execution", "axes": ["knowledge_data"],
+                       "input_refs": ["r2/fields/input"], "output_refs": ["r3/fields/output"], "why": "独立后端返回"}],
+    })
+    assert res["suspects"][0]["axes"] == ["tool_execution", "model_capability"]
+    assert res["suspects"][1]["axes"] == ["tool_execution", "knowledge_data"]
+    views = {v["axis"]: v for v in res["views"]}
+    assert views["knowledge_data"]["links"] == []
+    assert "trace://r3" in views["knowledge_data"]["full_uris"]
+    assert [l["link_id"] for l in views["tool_execution"]["links"]] == ["tool_execution:x", "new:1"]
+    assert views["tool_execution"]["links"][1]["turn"] == "turn1"
 
 
 def test_detective_named_record_reaches_that_axis_material():
-    """侦探把挂在别轴环节上的记录点名给本轴（如没调大模型时的网关判定给模型能力轴）：本轴的实际材料里要有这条记录。"""
-    from impl.projects.llm_probe_loop.process_axes import analysis_result
+    """侦探把挂在别轴环节上的记录点名给本轴（如没调大模型时的网关判定给模型能力轴）：只开放 full_uris，不污染 links 或 input_uris。"""
+    from impl.projects.llm_probe_loop.process_axes import analysis_result, check_analysis
 
     rec = lambda i, text: {"id": i, "kind": "observations", "turn": "turn1", "fields": {"output": {"status": "available", "value": text}}}
     trace = {"dossier": {"records": [rec("gate", "语义直达命中 policy_search"), rec("tool", "返回 2 张保单")], "contents": {}, "sources": []},
              "links": [{"link_id": "planning_routing:path:turn1", "link_type": "planning_routing", "turn": "turn1",
                         "input": [{"ref": "gate", "field": "output"}], "output": [{"ref": "tool", "field": "output"}]}],
              "program_suspects": [], "coverage": []}
-    own = {"existing_link_suspects": [{"link_id": "planning_routing:path:turn1", "why": "走了直达、没调模型",
-                                       "source_refs": ["gate"], "axes": ["model_capability"]}], "new_link_suspects": []}
+    own = {"existing_links": [{"link_id": "planning_routing:path:turn1", "why": "走了直达、没调模型",
+                               "input_refs": ["gate/fields/output"], "output_refs": [], "axes": ["model_capability"]}],
+           "new_links": []}
+    assert check_analysis(trace, own, {("gate", "")}) == []
     views = {v["axis"]: v for v in analysis_result(trace, own)["views"]}
     assert views["model_capability"]["links"] == []
     assert views["model_capability"]["full_uris"] == ["trace://gate"]
     assert views["model_capability"]["input_uris"] == []
-    assert views["model_capability"]["leads"] == ["gate"]
-    assert views["planning_routing"]["links"][0]["leads"] == ["gate"] and views["planning_routing"]["leads"] == []
+    assert "leads" not in views["model_capability"]
+    assert "leads" not in views["planning_routing"]["links"][0]
 
 
-def test_detective_refs_for_a_link_ride_on_that_link_not_the_flat_list():
-    """侦探给本轴环节指的记录写进那个环节（外层只记结构、内容在子记录上）；views.leads 只留指向别轴环节的，不重复。"""
-    from impl.projects.llm_probe_loop.process_axes import analysis_result
+def test_detective_merges_empty_shell_endpoints_and_absorbs_nested_child_spans():
+    """空壳外层补齐 input/output 进入同一标准环节；带 parent_ref 的内层子调用自动收编进父环节 output 并同步轮级聚合，不再产生平行 new:k。"""
+    from impl.projects.llm_probe_loop.process_axes import analysis_result, check_analysis
 
-    rec = lambda i, text: {"id": i, "kind": "observations", "turn": "turn1", "fields": {"output": {"status": "available", "value": text}}}
-    trace = {"dossier": {"records": [rec("wrap", ""), rec("child", "返回客户何承琪"), rec("path", "规划")], "contents": {}, "sources": []},
-             "links": [{"link_id": "tool_execution:wrap", "link_type": "tool_execution", "turn": "turn1",
-                        "input": [{"ref": "wrap", "field": "output"}], "output": [{"ref": "wrap", "field": "output"}]},
-                       {"link_id": "planning_routing:path", "link_type": "planning_routing", "turn": "turn1",
-                        "input": [{"ref": "path", "field": "output"}], "output": [{"ref": "path", "field": "output"}]}],
-             "program_suspects": [], "coverage": []}
-    own = {"existing_link_suspects": [
-        {"link_id": "tool_execution:wrap", "why": "外层无正文", "source_refs": ["wrap", "child"], "axes": ["tool_execution"]},
-        {"link_id": "planning_routing:path", "why": "路径", "source_refs": ["path"], "axes": ["tool_execution"]}],
-        "new_link_suspects": [{"link_type": "tool_execution", "axes": ["tool_execution"], "input_refs": ["child"],
-                               "output_refs": ["child"], "why": "后端", "source_refs": ["child"]}]}
-    view = {v["axis"]: v for v in analysis_result(trace, own)["views"]}["tool_execution"]
-    by_id = {link["link_id"]: link for link in view["links"]}
-    assert by_id["tool_execution:wrap"]["leads"] == ["child", "wrap"]
-    assert by_id["new:2"]["leads"] == ["child"]
-    assert view["leads"] == ["path"]
+    dossier = {
+        "sources": [{"id": "turn1", "request_and_response": {"q": "查何承琪职业"}}],
+        "contents": {},
+        "records": [
+            {"id": "turn1/records/trace", "kind": "runs", "turn": "turn1",
+             "fields": {"input": {"status": "available", "value": "查何承琪职业"}}},
+            {"id": "turn1/records/observations/10", "kind": "tool_calls", "turn": "turn1", "parent_ref": "turn1/records/trace",
+             "fields": {"arguments": {"status": "missing"}, "result": {"status": "missing"}}},
+            {"id": "turn1/records/observations/11", "kind": "steps", "turn": "turn1", "parent_ref": "turn1/records/observations/10",
+             "fields": {"input": {"status": "available", "value": {"cid": "C1"}},
+                        "output": {"status": "available", "value": {"ok": True}}}},
+            {"id": "turn1/records/observations/21", "kind": "tool_calls", "turn": "turn1", "parent_ref": "turn1/records/trace",
+             "fields": {"arguments": {"status": "available", "value": {"fields": ["职业"]}},
+                        "result": {"status": "available", "value": {"profCode": "3010101"}}}},
+            {"id": "turn1/records/observations/20", "kind": "steps", "turn": "turn1", "parent_ref": "turn1/records/observations/21",
+             "fields": {"input": {"status": "available", "value": {"clientId": "C1"}},
+                        "output": {"status": "available", "value": {"profCode": "3010101", "profName": "行政业务办公人员"}}}},
+        ],
+    }
+    links = [
+        {"link_id": "tool_execution:obs/10", "link_type": "tool_execution", "turn": "turn1",
+         "input": [{"ref": "turn1/records/observations/10", "field": "arguments"}],
+         "output": [{"ref": "turn1/records/observations/10", "field": "result"}]},
+        {"link_id": "tool_execution:obs/21", "link_type": "tool_execution", "turn": "turn1",
+         "input": [{"ref": "turn1/records/observations/21", "field": "arguments"}],
+         "output": [{"ref": "turn1/records/observations/21", "field": "result"}]},
+        {"link_id": "knowledge_data:turn1", "link_type": "knowledge_data", "turn": "turn1",
+         "input": [{"ref": "turn1/records/trace", "field": "input"},
+                   {"ref": "turn1/records/observations/21", "field": "arguments"}],
+         "output": [{"ref": "turn1/records/observations/21", "field": "result"}]},
+        {"link_id": "planning_routing:path:turn1", "link_type": "planning_routing", "turn": "turn1",
+         "input": [{"ref": "turn1/records/trace", "field": "input"}],
+         "output": [{"ref": "turn1/records/observations/21", "field": "result"}]},
+    ]
+    trace = {"dossier": dossier, "links": links, "program_suspects": [], "coverage": [{"status": "succeeded"}]}
+    read_all = {(r["id"], "") for r in dossier["records"]}
+
+    # 已有输入正文的 obs/21 不允许往 input_refs 追加子步骤记录（防 2A 污染）
+    bad_leak = {
+        "existing_links": [{"link_id": "tool_execution:obs/21", "why": "误塞进输入",
+                            "input_refs": ["turn1/records/observations/20/fields/input"],
+                            "output_refs": ["turn1/records/observations/20/fields/output"],
+                            "axes": ["tool_execution"]}],
+        "new_links": [],
+    }
+    assert any("已有输入端正文" in e for e in check_analysis(trace, bad_leak, read_all))
+
+    # 空壳 obs/10 允许补 input_refs；obs/20 即使被交进 new_links 也按 parent_ref 自动收编进 tool_execution:obs/21
+    own = {
+        "existing_links": [{"link_id": "tool_execution:obs/10", "why": "外层空壳，参数与返回在子记录 11",
+                            "input_refs": ["turn1/records/observations/11/fields/input"],
+                            "output_refs": ["turn1/records/observations/11/fields/output"],
+                            "axes": ["tool_execution"]}],
+        "new_links": [{"link_type": "tool_execution", "why": "内层后端返回含 profName",
+                       "input_refs": ["turn1/records/observations/20/fields/input"],
+                       "output_refs": ["turn1/records/observations/20/fields/output"],
+                       "axes": ["tool_execution", "knowledge_data"]}],
+    }
+    assert check_analysis(trace, own, read_all) == []
+    views = {v["axis"]: v for v in analysis_result(trace, own)["views"]}
+    te_links = {l["link_id"]: l for l in views["tool_execution"]["links"]}
+    # 没有生成平行的 new:* 边！
+    assert set(te_links) == {"tool_execution:obs/10", "tool_execution:obs/21"}
+    # 空壳 obs/10 的真实输入进了本应 input_uris，输出没进本应
+    assert "trace://turn1/records/observations/11/fields/input" in views["tool_execution"]["input_uris"]
+    assert "trace://turn1/records/observations/11/fields/output" not in views["tool_execution"]["input_uris"]
+    # 非空壳 obs/21 的子记录请求与返回都并入该环节 output，本应 input_uris 绝不含 obs/20
+    assert {"ref": "turn1/records/observations/20", "field": "output"} in te_links["tool_execution:obs/21"]["output"]
+    assert not any("observations/20" in u for u in views["tool_execution"]["input_uris"])
+    assert "trace://turn1/records/observations/20" in views["tool_execution"]["full_uris"]
+    # 轮级聚合 knowledge_data:turn1 与 planning_routing:path:turn1 自动同步了内层后端输出
+    kd_out = views["knowledge_data"]["links"][0]["output"]
+    pr_out = views["planning_routing"]["links"][0]["output"]
+    assert {"ref": "turn1/records/observations/20", "field": "output"} in kd_out
+    assert {"ref": "turn1/records/observations/20", "field": "output"} in pr_out
 
 
-def test_trace_analysis_result_with_link_leads_fits_its_schema():
+def test_trace_analysis_views_schema_has_no_leads():
     from impl.core.axis_loop.acceptance import schema_errors
 
     defs = json.load(open("impl/projects/llm_probe_loop/eval_axes/axis_definitions.json", encoding="utf-8"))
-    link_schema = defs["axes"]["trace_analysis"]["output"]["properties"]["views"]["items"]["properties"]["links"]
-    assert schema_errors(link_schema, [{"link_id": "x", "link_type": "tool_execution", "leads": ["r1"]}]) == []
-    assert schema_errors(link_schema, [{"link_id": "x", "link_type": "tool_execution", "leads": "r1"}])
+    views_schema = defs["axes"]["trace_analysis"]["output"]["properties"]["views"]
+    sample = [{
+        "axis": "tool_execution",
+        "links": [{"link_id": "x", "link_type": "tool_execution", "turn": "turn1", "input": [], "output": []}],
+        "input_uris": [], "full_uris": [], "input_meta": {}, "full_meta": {},
+    }]
+    assert schema_errors(views_schema, sample) == []
+    assert "leads" not in views_schema["items"]["properties"]
+    assert "leads" not in views_schema["items"]["properties"]["links"]["items"]["properties"]
 
 
 def test_not_applicable_needs_evidence_and_leaves_results():
@@ -783,18 +868,18 @@ def test_detective_field_refs_open_only_named_fields_and_isolate_expected_output
 
     # 1) 校验：把记录头属性 name 写成 /fields/name、或只读了 input 却引 output → 明确拒绝
     bad_own = {
-        "existing_link_suspects": [{
+        "existing_links": [{
             "link_id": "intent_understanding:turn1",
             "why": "看步骤名",
-            "source_refs": ["turn1/records/observations/10/fields/name"],
+            "input_refs": [],
+            "output_refs": ["turn1/records/observations/10/fields/name"],
             "axes": ["intent_understanding"],
         }],
-        "new_link_suspects": [{
+        "new_links": [{
             "link_type": "tool_execution",
             "input_refs": ["turn1/records/observations/10/fields/input"],
-            "output_refs": ["turn1/records/observations/10/fields/output"],
+            "output_refs": ["turn1/records/observations/10/fields/output", "turn1/records/observations/28/fields/input"],
             "why": "直连后端调用",
-            "source_refs": ["turn1/records/observations/28/fields/input"],
             "axes": ["tool_execution", "knowledge_data"],
         }],
     }
@@ -805,12 +890,19 @@ def test_detective_field_refs_open_only_named_fields_and_isolate_expected_output
 
     # 2) 读过整条记录后，引其下任意真实字段通过校验（通过 checks.py 入口验 CallView 解析）
     good_own = {
-        **bad_own,
-        "existing_link_suspects": [{
+        "existing_links": [{
             "link_id": "intent_understanding:turn1",
             "why": "补看 rag 输入",
-            "source_refs": ["turn1/records/observations/28/fields/input"],
+            "input_refs": [],
+            "output_refs": ["turn1/records/observations/28/fields/input"],
             "axes": ["intent_understanding", "knowledge_data"],
+        }],
+        "new_links": [{
+            "link_type": "tool_execution",
+            "input_refs": ["turn1/records/observations/10/fields/input"],
+            "output_refs": ["turn1/records/observations/10/fields/output"],
+            "why": "直连后端调用",
+            "axes": ["tool_execution", "knowledge_data"],
         }],
     }
     check_fn = load_defs().axes["trace_analysis"].code.check
@@ -835,8 +927,8 @@ def test_detective_field_refs_open_only_named_fields_and_isolate_expected_output
     assert set(by_axis["tool_execution"]["full_uris"]) == {
         "trace://turn1/records/observations/10/fields/input",
         "trace://turn1/records/observations/10/fields/output",
-        "trace://turn1/records/observations/28/fields/input",
     }
+    assert "trace://turn1/records/observations/28/fields/input" in by_axis["intent_understanding"]["full_uris"]
     assert "trace://turn1/records/observations/28" not in by_axis["intent_understanding"]["full_uris"]
     assert "trace://turn1/records/observations/28/fields/output" not in by_axis["intent_understanding"]["full_uris"]
     assert "trace://turn1/records/observations/28/fields/input" in by_axis["knowledge_data"]["full_uris"]
@@ -844,7 +936,7 @@ def test_detective_field_refs_open_only_named_fields_and_isolate_expected_output
 
 
 def test_off_map_link_belongs_only_to_its_link_type_axis_not_named_axes():
-    """表外环节按 link_type 归轴：侦探在 context_memory 表外环节多选 knowledge_data 时，不把内层输出端带进 knowledge_data 本应阶段，只走 leads 进实际阶段。"""
+    """表外环节按 link_type 归轴：侦探在 context_memory 表外环节多选 knowledge_data 时，不把内层输出端带进 knowledge_data 本应阶段，只开放实际阶段 full_uris。"""
     from impl.projects.llm_probe_loop.process_axes import analysis_result
 
     field = lambda v, ref="": {"status": "available", "value": v, **({"ref": ref} if ref else {})}
@@ -885,15 +977,14 @@ def test_off_map_link_belongs_only_to_its_link_type_axis_not_named_axes():
     }]
     trace = {"dossier": dossier, "links": links, "program_suspects": [], "coverage": [{"status": "succeeded"}]}
     own = {
-        "existing_link_suspects": [],
-        "new_link_suspects": [
+        "existing_links": [],
+        "new_links": [
             {
                 "link_type": "knowledge_data",
                 "axes": ["knowledge_data", "tool_execution"],
                 "input_refs": ["obs/15/fields/input"],
                 "output_refs": ["obs/15/fields/output"],
                 "why": "内层后端返回",
-                "source_refs": ["obs/15/fields/output"],
             },
             {
                 "link_type": "context_memory",
@@ -901,7 +992,6 @@ def test_off_map_link_belongs_only_to_its_link_type_axis_not_named_axes():
                 "input_refs": ["obs/15/fields/output"],
                 "output_refs": ["obs/14/fields/result"],
                 "why": "内层返回封装为工具输出",
-                "source_refs": ["obs/15/fields/output", "obs/14/fields/result"],
             },
         ],
     }
@@ -913,15 +1003,14 @@ def test_off_map_link_belongs_only_to_its_link_type_axis_not_named_axes():
     kd_in = set(views["knowledge_data"]["input_uris"])
     assert "trace://obs/15/fields/output" not in kd_in
     assert "trace://obs/14/fields/result" not in kd_in
-    # 侦探点名的线索走 leads 进实际阶段 full_uris
-    assert "obs/14/fields/result" in views["knowledge_data"]["leads"]
+    # 侦探点名的线索进实际阶段 full_uris
     assert "trace://obs/14" in views["knowledge_data"]["full_uris"]
     assert "trace://obs/15/fields/output" in views["knowledge_data"]["full_uris"]
-    assert set(views["tool_execution"]["leads"]) == {"obs/14/fields/result", "obs/15/fields/output"}
+    assert {"trace://obs/14/fields/result", "trace://obs/15/fields/input", "trace://obs/15/fields/output"} <= set(views["tool_execution"]["full_uris"])
 
 
 def test_check_analysis_rejects_same_endpoint_on_both_sides():
-    """单条表外环节的 input_refs 与 output_refs 不能写同一位置（含整条记录与自身字段重叠）。"""
+    """单条表外环节的 input_refs 与 output_refs 不能写同一位置，且含输出字段的记录不能整条写进 input_refs。"""
     from impl.projects.llm_probe_loop.process_axes import check_analysis
 
     trace = {
@@ -941,10 +1030,10 @@ def test_check_analysis_rejects_same_endpoint_on_both_sides():
         },
     }
     mk = lambda ins, outs: {
-        "existing_link_suspects": [],
-        "new_link_suspects": [{
+        "existing_links": [],
+        "new_links": [{
             "link_type": "knowledge_data", "axes": ["knowledge_data"],
-            "input_refs": ins, "output_refs": outs, "why": "w", "source_refs": ["obs/20/fields/metadata"],
+            "input_refs": ins, "output_refs": outs, "why": "w",
         }],
     }
     read_all = {("obs/20", "")}
@@ -952,7 +1041,7 @@ def test_check_analysis_rejects_same_endpoint_on_both_sides():
     errs_same = "\n".join(check_analysis(trace, mk(["obs/20/fields/metadata"], ["obs/20/fields/metadata"]), read_all))
     assert "同一个位置不能既是输入端又是输出端" in errs_same
     errs_whole = "\n".join(check_analysis(trace, mk(["obs/20"], ["obs/20/fields/result"]), read_all))
-    assert "同一个位置不能既是输入端又是输出端" in errs_whole
+    assert "粒度过粗" in errs_whole and "含输出字段" in errs_whole
 
 
 def test_input_view_strips_output_fields_and_keeps_explicit_downstream_input():
@@ -1042,7 +1131,7 @@ def test_materials_does_not_inject_same_turn_model_exact_request():
     }
     link = {"link_id": "planning_routing:path:turn1", "link_type": "planning_routing", "turn": "turn1",
             "input": [{"ref": "trace", "field": "input"}], "output": []}
-    view = material_view(dossier, [link], [])
+    view = material_view(dossier, [link])
     assert [r["id"] for r in view["records"]] == ["trace"]
 
 
@@ -1096,7 +1185,7 @@ def test_input_view_whitelists_input_fields_and_definitions_dropping_tool_shells
     assert set(te_in_map) == {"obs/13", "def/1"}
     assert set(te_in_map["obs/13"]) == {"arguments"}
 
-    te_full = material_view(dossier, [te_link], [])
+    te_full = material_view(dossier, [te_link])
     te_full_map = {r["id"]: r["fields"] for r in te_full["records"]}
     assert {"arguments", "result", "start_time", "end_time", "status_message"} <= set(te_full_map["obs/13"])
 

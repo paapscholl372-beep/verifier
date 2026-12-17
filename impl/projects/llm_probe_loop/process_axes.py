@@ -25,69 +25,15 @@ UPSTREAM, UNRESOLVED = "上游:", "未定位:"
 TRACE = "case.trace"
 ANALYSIS = "result.trace_analysis"
 
-# ---- 侦探：合并可疑环节、按轴整理材料 --------------------------------------------------------
+# ---- 侦探：把非标结构归并进统一环节表、按轴派生视图 ------------------------------------------
 
 def _clean_refs(items: list[str]) -> list[str]:
-    return [str(r or "").strip().removeprefix("trace://") for r in items]
-
-
-def merge_suspects(program: list[dict[str, Any]], existing: list[dict[str, Any]], discovered: list[dict[str, Any]],
-                   links: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """程序发现与两类模型发现物化为下游环节记录（同现方案 trace_analysis.merge_suspects）。
-    给哪些轴：环节类型对应的轴，加侦探点名可能用得上的轴（偏召回，一条记录常是几个环节的证据）。"""
-    merged: dict[str, dict[str, Any]] = {}
-    out: list[dict[str, Any]] = []
-
-    def seed(link_id: str, origin: str, why: str, source_refs: list[str], axes: list[str]) -> None:
-        link = links[link_id]
-        entry = {"link_id": link_id, "link_type": link["link_type"], "origin": [origin], "why": [why],
-                 "source_refs": list(source_refs), "input_refs": [e["ref"] for e in link["input"]],
-                 "output_refs": [e["ref"] for e in link["output"]], "off_map": False, "named": list(axes)}
-        merged[link_id] = entry
-        out.append(entry)
-
-    for item in program:
-        seed(item["link_id"], "program", item["why"], [], [])
-    for item in existing:
-        srefs = _clean_refs(item["source_refs"])
-        entry = merged.get(item["link_id"])
-        if entry is None:
-            seed(item["link_id"], "analysis", item["why"], srefs, item["axes"])
-            continue
-        entry["named"] += item["axes"]
-        if "analysis" not in entry["origin"]:
-            entry["origin"].append("analysis")
-        entry["why"].append(item["why"])
-        entry["source_refs"] = list(dict.fromkeys(entry["source_refs"] + srefs))
-    for item in discovered:
-        out.append({"link_id": f"new:{len(out)}", "link_type": item["link_type"], "origin": ["analysis"],
-                    "why": [item["why"]], "source_refs": _clean_refs(item["source_refs"]),
-                    "input_refs": _clean_refs(item["input_refs"]), "output_refs": _clean_refs(item["output_refs"]), "off_map": True,
-                    "named": list(item["axes"])})
-    for entry in out:
-        own = type_axes(entry["link_type"])
-        named = set(entry.pop("named"))
-        entry["axes"] = [a for a in PROCESS_AXES if a in own or a in named]
-    return out
+    return [str(r or "").strip().removeprefix("trace://") for r in items if str(r or "").strip()]
 
 
 def type_axes(link_type: str) -> tuple[str, ...]:
     """环节类型对应的轴；归不了类的属于每个轴。"""
     return PROCESS_AXES if link_type == UNCLASSIFIED else TYPE_AXES[link_type]
-
-
-def axis_links(axis: str, links: list[Mapping[str, Any]], suspects: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """本轴的环节：程序环节与侦探补出的表外环节同一规则，按环节类型归轴（demand/process_axes.md §1.1：
-    一个事件属于几类部件就是几条环节）。侦探点名的 axes 是"用得上"，只决定判定材料，不让环节进别的轴。"""
-    out = [dict(link) for link in links if link["link_type"] in AXIS_LINK_TYPES[axis]]
-    for item in suspects:
-        if item.get("off_map") and axis in type_axes(item["link_type"]):
-            out.append({"link_id": item["link_id"], "link_type": item["link_type"], "turn": "",
-                        "input": [{"ref": rec, "field": field} for r in item["input_refs"] for rec, field in (_uri_pair(r),)],
-                        "output": [{"ref": rec, "field": field} for r in item["output_refs"] for rec, field in (_uri_pair(r),)],
-                        # 侦探的怀疑理由只给页面，不进任何轴的材料（只指路，不带看法）
-                        "facts": {}, "basis": "侦探补出的表外环节"})
-    return out
 
 
 def _expand_ends(rows: Mapping[str, Mapping[str, Any]], ends: list[Mapping[str, Any]]) -> set[tuple[str, str]]:
@@ -104,11 +50,85 @@ def _expand_ends(rows: Mapping[str, Mapping[str, Any]], ends: list[Mapping[str, 
     return out
 
 
+def _endpoint_recorded(rows: Mapping[str, Mapping[str, Any]], sources: set[str], contents: Mapping[str, Any],
+                       end: Mapping[str, Any]) -> bool:
+    """该端点在案卷中是否已有正文记录（未记录/空壳时允许侦探补 input_refs）。"""
+    ref, field = end["ref"], end.get("field", "")
+    if ref in sources or ref in contents:
+        return True
+    row = rows.get(ref)
+    if row is None:
+        return False
+    if row.get("kind") == "definitions":
+        return True
+    raw_fields = row.get("fields") or {}
+    if not field:
+        return (not raw_fields) or any(
+            "value" in info and info.get("status") in {"available", "empty"} for info in raw_fields.values()
+        )
+    tool_calls = raw_fields.get("tool_calls") or {}
+    if field == "content" and tool_calls.get("status") == "available" and bool(tool_calls.get("value")):
+        return True
+    info = raw_fields.get(field) or {}
+    return "value" in info and info.get("status") in {"available", "empty"}
+
+
+def _has_input_gap(rows: Mapping[str, Mapping[str, Any]], sources: set[str], contents: Mapping[str, Any],
+                   link: Mapping[str, Any]) -> bool:
+    ins = link.get("input") or []
+    return (not ins) or any(not _endpoint_recorded(rows, sources, contents, end) for end in ins)
+
+
+def _non_root_ancestors(rows: Mapping[str, Mapping[str, Any]], rec_id: str) -> set[str]:
+    """rec_id 沿 parent_ref 向上的非顶层运行祖先（排除顶层 run，避免把整轮记录都归到根上）。"""
+    out: set[str] = set()
+    cur = (rows.get(rec_id) or {}).get("parent_ref")
+    while cur and cur in rows and cur not in out:
+        row = rows[cur]
+        if row.get("kind") == "runs" and not row.get("parent_ref"):
+            break
+        out.add(cur)
+        cur = row.get("parent_ref")
+    return out
+
+
+def _derive_turn(rows: Mapping[str, Mapping[str, Any]], sources: set[str], refs: list[str]) -> str:
+    turns: list[str] = []
+    for raw in refs:
+        rec, _ = _uri_pair(raw)
+        row = rows.get(rec)
+        if row and row.get("turn"):
+            turns.append(str(row["turn"]))
+        elif rec in sources:
+            turns.append(rec)
+        elif m := re.match(r"(turn\d+)(?:/|\.|$)", rec):
+            turns.append(m.group(1))
+    if not turns:
+        return ""
+    return max(dict.fromkeys(turns), key=lambda t: int(m.group(1)) if (m := re.search(r"(\d+)", t)) else 0)
+
+
+def _append_ends(target: list[dict[str, str]], pairs: list[tuple[str, str]], *,
+                 rows: Mapping[str, Mapping[str, Any]] | None = None,
+                 forbid_overlap: set[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
+    seen = {(e["ref"], e.get("field", "")) for e in target}
+    added: list[tuple[str, str]] = []
+    for rec, field in pairs:
+        if not rec or (rec, field) in seen:
+            continue
+        if forbid_overlap and rows is not None and (_expand_ends(rows, [{"ref": rec, "field": field}]) & forbid_overlap):
+            continue
+        seen.add((rec, field))
+        target.append({"ref": rec, "field": field})
+        added.append((rec, field))
+    return added
+
+
 def input_view(dossier: Mapping[str, Any], links: list[Mapping[str, Any]]) -> dict[str, Any]:
     """本应只看的材料：除静态定义（definitions）外，只保留本轴环节显式声明在输入端的字段；空记录整条删掉。"""
     rows = {r["id"]: r for r in dossier.get("records") or []}
     keep = _expand_ends(rows, [end for link in links for end in link.get("input") or []])
-    view = copy.deepcopy(material_view(dossier, links, []))
+    view = copy.deepcopy(material_view(dossier, links))
     kept_records = []
     for rec in view.get("records") or []:
         rid = rec.get("id")
@@ -189,29 +209,146 @@ def _view_meta(view: Mapping[str, Any], *, keep_guide: bool = False) -> dict[str
     return {k: view[k] for k in keys if view.get(k)}
 
 
+def _enclosing_parent_link(rows: Mapping[str, Mapping[str, Any]], orig_links: list[Mapping[str, Any]],
+                           by_id: Mapping[str, dict[str, Any]], link_type: str, recs: list[str]) -> dict[str, Any] | None:
+    """若新环节所有端点记录都在某条同类型程序环节的非根祖先链下，返回该父环节以便直接收编归并。"""
+    if not recs:
+        return None
+    for orig in orig_links:
+        if orig["link_type"] != link_type:
+            continue
+        non_root = {
+            e["ref"] for side in ("input", "output") for e in orig.get(side) or []
+            if e["ref"] in rows and not (rows[e["ref"]].get("kind") == "runs" and not rows[e["ref"]].get("parent_ref"))
+        }
+        if non_root and all(r in non_root or bool(_non_root_ancestors(rows, r) & non_root) for r in recs):
+            return by_id[orig["link_id"]]
+    return None
+
+
 def analysis_result(trace: Mapping[str, Any], own: Mapping[str, Any]) -> dict[str, Any]:
-    """侦探的程序填字段：合并可疑环节、全部环节（含表外）、每轴的 input_uris / full_uris 与缺口元信息（不拷正文副本）。"""
-    dossier, table = trace["dossier"], trace["links"]
+    """侦探的程序填字段：将侦探发现直接归并进统一环节表，再派生每轴的 input_uris / full_uris / feeds。"""
+    dossier = trace["dossier"]
+    orig_links = list(trace["links"])
+    table = [copy.deepcopy(link) for link in orig_links]
     by_id = {link["link_id"]: link for link in table}
-    suspects = merge_suspects(trace["program_suspects"], own["existing_link_suspects"], own["new_link_suspects"], by_id)
+    rows = {r["id"]: r for r in dossier.get("records") or []}
+    sources = {s["id"] for s in dossier.get("sources") or []}
+    contents = dossier.get("contents") or {}
+
+    borrowed: dict[str, set[str]] = {a: set() for a in PROCESS_AXES}
+    tool_outputs_by_turn: dict[str, list[tuple[str, str]]] = {}
+    standalone_new: list[dict[str, Any]] = []
+    suspects: list[dict[str, Any]] = []
+    audit_by_id: dict[str, dict[str, Any]] = {}
+
+    def record_audit(link_id: str, link_type: str, origin: str, why: str,
+                     in_refs: list[str], out_refs: list[str], axes: list[str], *, off_map: bool) -> None:
+        own_axes = type_axes(link_type)
+        merged_axes = [a for a in PROCESS_AXES if a in own_axes or a in set(axes)]
+        if not off_map and link_id in audit_by_id:
+            entry = audit_by_id[link_id]
+            if origin not in entry["origin"]:
+                entry["origin"].append(origin)
+            entry["why"].append(why)
+            entry["input_refs"] = list(dict.fromkeys(entry["input_refs"] + in_refs))
+            entry["output_refs"] = list(dict.fromkeys(entry["output_refs"] + out_refs))
+            entry["axes"] = [a for a in PROCESS_AXES if a in set(entry["axes"]) | set(merged_axes)]
+            return
+        entry = {
+            "link_id": link_id, "link_type": link_type, "origin": [origin], "why": [why],
+            "input_refs": list(in_refs), "output_refs": list(out_refs),
+            "off_map": off_map, "axes": merged_axes,
+        }
+        if not off_map:
+            audit_by_id[link_id] = entry
+        suspects.append(entry)
+
+    for item in trace.get("program_suspects") or []:
+        link = by_id[item["link_id"]]
+        record_audit(link["link_id"], link["link_type"], "program", item["why"],
+                     [e["ref"] for e in link["input"]], [e["ref"] for e in link["output"]], [], off_map=False)
+
+    for item in own.get("existing_links") or []:
+        link = by_id[item["link_id"]]
+        in_refs = _clean_refs(item.get("input_refs") or [])
+        out_refs = _clean_refs(item.get("output_refs") or [])
+        in_pairs = [_uri_pair(r) for r in in_refs]
+        out_pairs = [_uri_pair(r) for r in out_refs]
+        _append_ends(link["input"], in_pairs, rows=rows, forbid_overlap=_expand_ends(rows, link["output"]))
+        in_expanded = _expand_ends(rows, link["input"])
+        added_out = _append_ends(link["output"], out_pairs, rows=rows, forbid_overlap=in_expanded)
+        if link["link_type"] == "tool_execution" and link.get("turn") and added_out:
+            tool_outputs_by_turn.setdefault(str(link["turn"]), []).extend(added_out)
+        own_axes = set(type_axes(link["link_type"]))
+        for axis in item.get("axes") or []:
+            if axis in borrowed and axis not in own_axes:
+                borrowed[axis].update(in_refs + out_refs)
+        record_audit(link["link_id"], link["link_type"], "analysis", item["why"],
+                     in_refs, out_refs, list(item.get("axes") or []), off_map=False)
+
+    for item in own.get("new_links") or []:
+        ltype = item["link_type"]
+        in_refs = _clean_refs(item.get("input_refs") or [])
+        out_refs = _clean_refs(item.get("output_refs") or [])
+        in_pairs = [_uri_pair(r) for r in in_refs]
+        out_pairs = [_uri_pair(r) for r in out_refs]
+        all_recs = [rec for rec, _ in (in_pairs + out_pairs) if rec]
+        parent_link = _enclosing_parent_link(rows, orig_links, by_id, ltype, all_recs) if ltype != UNCLASSIFIED else None
+        if parent_link is not None:
+            if _has_input_gap(rows, sources, contents, parent_link):
+                _append_ends(parent_link["input"], in_pairs, rows=rows,
+                             forbid_overlap=_expand_ends(rows, parent_link["output"]))
+                child_out_pairs = out_pairs
+            else:
+                # 父环节已有外部调用入参时，内部子调用的请求与返回都属于该环节内部执行证据，统一合入 output 防止污染本应
+                child_out_pairs = in_pairs + out_pairs
+            added_out = _append_ends(parent_link["output"], child_out_pairs, rows=rows,
+                                     forbid_overlap=_expand_ends(rows, parent_link["input"]))
+            if parent_link["link_type"] == "tool_execution" and parent_link.get("turn") and added_out:
+                tool_outputs_by_turn.setdefault(str(parent_link["turn"]), []).extend(added_out)
+            own_axes = set(type_axes(parent_link["link_type"]))
+            for axis in item.get("axes") or []:
+                if axis in borrowed and axis not in own_axes:
+                    borrowed[axis].update(in_refs + out_refs)
+            record_audit(parent_link["link_id"], parent_link["link_type"], "analysis", item["why"],
+                         in_refs, out_refs, list(item.get("axes") or []), off_map=False)
+            continue
+
+        turn = _derive_turn(rows, sources, in_refs + out_refs)
+        new_id = f"new:{len(standalone_new) + 1}"
+        new_link = {
+            "link_id": new_id, "link_type": ltype, "turn": turn,
+            "input": [{"ref": rec, "field": field} for rec, field in in_pairs if rec],
+            "output": [{"ref": rec, "field": field} for rec, field in out_pairs if rec],
+            "facts": {}, "basis": "侦探补出的表外环节",
+        }
+        standalone_new.append(new_link)
+        if ltype == "tool_execution" and turn and out_pairs:
+            tool_outputs_by_turn.setdefault(turn, []).extend(out_pairs)
+        own_axes = set(type_axes(ltype))
+        for axis in item.get("axes") or []:
+            if axis in borrowed and axis not in own_axes:
+                borrowed[axis].update(in_refs + out_refs)
+        record_audit(new_id, ltype, "analysis", item["why"],
+                     in_refs, out_refs, list(item.get("axes") or []), off_map=True)
+
+    for turn, ends in tool_outputs_by_turn.items():
+        for agg_id in (f"knowledge_data:{turn}", f"planning_routing:path:{turn}"):
+            agg = by_id.get(agg_id)
+            if agg is not None:
+                _append_ends(agg["output"], ends, rows=rows, forbid_overlap=_expand_ends(rows, agg["input"]))
+
     views = []
     for axis in PROCESS_AXES:
-        links = axis_links(axis, table, suspects)
-        mine = [s for s in suspects if axis in s["axes"]]
-        # 侦探给本轴某环节指的记录写进那个环节：核它时也要看（内容可能不在它自己的端点上）
-        pointed: dict[str, set[str]] = {}
-        for s in mine:
-            pointed.setdefault(s["link_id"], set()).update(s["source_refs"])
-        for link in links:
-            if pointed.get(link["link_id"]):
-                link["leads"] = sorted(pointed[link["link_id"]])
-        # 侦探点名给本轴、但挂在别轴环节上的记录：本轴环节不带它，单独记进 leads 并加入实际资源
-        own_ids = {link["link_id"] for link in links}
-        borrowed = sorted({ref for s in mine if s["link_id"] not in own_ids for ref in s["source_refs"]})
+        links = [copy.deepcopy(link) for link in table if link["link_type"] in AXIS_LINK_TYPES[axis]]
+        for new_link in standalone_new:
+            if axis in type_axes(new_link["link_type"]):
+                links.append(copy.deepcopy(new_link))
         in_v = input_view(dossier, links)
-        full_v = model_material(material_view(dossier, links, mine, extra_refs=borrowed))
+        full_v = model_material(material_view(dossier, links, extra_refs=sorted(borrowed[axis])))
         views.append({
-            "axis": axis, "links": links, "leads": borrowed,
+            "axis": axis, "links": links,
             "input_uris": _input_uris(dossier, in_v),
             "full_uris": _full_uris(dossier, full_v),
             "input_meta": _view_meta(in_v, keep_guide=True),
@@ -219,7 +356,7 @@ def analysis_result(trace: Mapping[str, Any], own: Mapping[str, Any]) -> dict[st
         })
     failed = [c for c in trace["coverage"] if c.get("status") not in ("succeeded",)]
     return {"verdict": "partial" if failed else "complete",
-            "reason": f"{len(table)} 个程序环节、{sum(s['off_map'] for s in suspects)} 个表外环节、可疑 {len(suspects)} 个",
+            "reason": f"{len(orig_links)} 个程序环节、{len(standalone_new)} 个独立表外环节、归并记录 {len(suspects)} 条",
             "suspects": suspects, "views": views, "feeds": feeds(views)}
 
 
@@ -245,24 +382,28 @@ def feeds(views: list[Mapping[str, Any]]) -> list[dict[str, str]]:
 
 
 def check_analysis(trace: Mapping[str, Any], own: Mapping[str, Any], read_targets: set[tuple[str, str]]) -> list[str]:
-    """侦探交的：link_id 在环节表里；新环节类型合法、至少一端有合法且已读的位置、两端不重叠；source_refs 不空、地址存在且都读过。"""
+    """侦探交的：link_id 在环节表里；至少一端有合法且已读位置；已有输入正文的环节不得追加新 input_refs；同一环节输入输出不重叠。"""
     problems: list[str] = []
-    links = {link["link_id"] for link in trace["links"]}
+    by_id = {link["link_id"]: link for link in trace["links"]}
     dossier = trace.get("dossier") or {}
+    source_ids = {s["id"] for s in dossier.get("sources") or []}
+    contents = dossier.get("contents") or {}
     rows_by_id: dict[str, Mapping[str, Any]] = {
         r["id"]: r for r in (dossier.get("records") or trace.get("records") or [])
     }
-    for s in dossier.get("sources") or []:
-        rows_by_id.setdefault(s["id"], {"id": s["id"], "fields": {"request_and_response": {}}})
+    for sid in source_ids:
+        rows_by_id.setdefault(sid, {"id": sid, "fields": {"request_and_response": {"status": "available", "value": {}}}})
     rec_fields: dict[str, set[str]] = {rid: set((r.get("fields") or {}).keys()) for rid, r in rows_by_id.items()}
 
-    def check_refs(label: str, refs: list[str], *, allow_empty: bool = False) -> None:
+    def check_refs(label: str, refs: list[str], *, allow_empty: bool = False, is_input: bool = False) -> bool:
         if not refs:
             if not allow_empty:
                 problems.append(f"{label} 不能为空")
-            return
+                return False
+            return True
         bad_addr: list[str] = []
         unread: list[str] = []
+        whole_with_out: list[str] = []
         for raw in refs:
             rec, field = _uri_pair(raw)
             if not rec or rec not in rec_fields:
@@ -274,38 +415,80 @@ def check_analysis(trace: Mapping[str, Any], own: Mapping[str, Any], read_target
                     f"指步骤本身属性如 name/kind/outcome 时写记录编号 {rec!r}）"
                 )
                 continue
+            if is_input and not field and (rec_fields[rec] & {"output", "result"}):
+                whole_with_out.append(
+                    f"{raw!r}（含输出字段 {sorted(rec_fields[rec] & {'output', 'result'})}，"
+                    f"作 input_refs 时必须写到具体输入字段如 {rec}/fields/...，避免把输出带进本应）"
+                )
             seen = ((rec, "") in read_targets or (bool(field) and (rec, field) in read_targets))
             if not seen:
                 unread.append(raw)
         if bad_addr:
             problems.append(f"{label} 地址不合法：{'；'.join(bad_addr)}")
+        if whole_with_out:
+            problems.append(f"{label} 粒度过粗：{'；'.join(whole_with_out)}")
         if unread:
             problems.append(f"{label} 必须是已内联给出或此前用 read_material 读回过的位置（没读过：{unread}）")
+        return not (bad_addr or whole_with_out or unread)
 
-    for item in own["existing_link_suspects"]:
-        if item["link_id"] not in links:
-            problems.append(f"existing_link_suspects：{item['link_id']} 不在环节表里")
-        check_refs(f"existing_link_suspects({item['link_id']}).source_refs", item["source_refs"])
-    for idx, item in enumerate(own["new_link_suspects"]):
-        tag = f"new_link_suspects[{idx}]"
+    for item in own.get("existing_links") or []:
+        lid = item["link_id"]
+        tag = f"existing_links({lid})"
+        orig = by_id.get(lid)
+        if orig is None:
+            problems.append(f"existing_links：{lid} 不在环节表里")
+        in_refs = list(item.get("input_refs") or [])
+        out_refs = list(item.get("output_refs") or [])
+        if not (in_refs or out_refs):
+            problems.append(f"{tag}：input_refs 与 output_refs 至少一端不能为空")
+            continue
+        ok_in = check_refs(f"{tag}.input_refs", in_refs, allow_empty=True, is_input=True)
+        ok_out = check_refs(f"{tag}.output_refs", out_refs, allow_empty=True)
+        if orig is not None and ok_in and ok_out:
+            orig_in = _expand_ends(rows_by_id, orig.get("input") or [])
+            orig_out = _expand_ends(rows_by_id, orig.get("output") or [])
+            new_in = _expand_ends(
+                rows_by_id, [{"ref": r, "field": f} for x in _clean_refs(in_refs) for r, f in (_uri_pair(x),)]
+            )
+            added_in = new_in - orig_in
+            if added_in and not _has_input_gap(rows_by_id, source_ids, contents, orig):
+                problems.append(
+                    f"{tag}.input_refs：该环节已有输入端正文，不能追加新的输入位置；"
+                    "内部子调用或补充证据请填进 output_refs，以免污染本应输入"
+                )
+            merged_in = orig_in | new_in
+            overlap_out = sorted(dict.fromkeys(
+                raw for raw in _clean_refs(out_refs)
+                if _expand_ends(rows_by_id, [{"ref": _uri_pair(raw)[0], "field": _uri_pair(raw)[1]}]) & merged_in
+            ))
+            overlap_in = sorted(dict.fromkeys(
+                raw for raw in _clean_refs(in_refs)
+                if (_expand_ends(rows_by_id, [{"ref": _uri_pair(raw)[0], "field": _uri_pair(raw)[1]}]) - orig_in) & orig_out
+            ))
+            if overlap_out or overlap_in:
+                problems.append(f"{tag}：同一个位置不能既是该环节的输入端又是输出端：{sorted(set(overlap_out + overlap_in))}")
+
+    for idx, item in enumerate(own.get("new_links") or []):
+        tag = f"new_links[{idx}]"
         if item["link_type"] not in (*LINK_TYPES, UNCLASSIFIED):
             problems.append(f"{tag}：link_type {item['link_type']} 不是六类之一或 unclassified")
-        ends = list(item["input_refs"]) + list(item["output_refs"])
-        if not ends:
+        in_refs = list(item.get("input_refs") or [])
+        out_refs = list(item.get("output_refs") or [])
+        if not (in_refs or out_refs):
             problems.append(f"{tag}：input_refs 与 output_refs 至少一端不能为空")
-        else:
-            check_refs(f"{tag}.input_refs", item["input_refs"], allow_empty=True)
-            check_refs(f"{tag}.output_refs", item["output_refs"], allow_empty=True)
+            continue
+        ok_in = check_refs(f"{tag}.input_refs", in_refs, allow_empty=True, is_input=True)
+        ok_out = check_refs(f"{tag}.output_refs", out_refs, allow_empty=True)
+        if ok_in and ok_out:
             in_ends = _expand_ends(
-                rows_by_id, [{"ref": r, "field": f} for x in _clean_refs(item["input_refs"]) for r, f in (_uri_pair(x),)]
+                rows_by_id, [{"ref": r, "field": f} for x in _clean_refs(in_refs) for r, f in (_uri_pair(x),)]
             )
             both = sorted(dict.fromkeys(
-                raw for raw in _clean_refs(item["output_refs"])
+                raw for raw in _clean_refs(out_refs)
                 if _expand_ends(rows_by_id, [{"ref": _uri_pair(raw)[0], "field": _uri_pair(raw)[1]}]) & in_ends
             ))
             if both:
                 problems.append(f"{tag}：同一个位置不能既是输入端又是输出端：{both}")
-        check_refs(f"{tag}.source_refs", item["source_refs"])
     return problems
 
 
