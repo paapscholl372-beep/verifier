@@ -720,3 +720,22 @@ fallback2 修复后对同一冻结样本完整重跑（primary 地区不支持�
 - `228ff007` 在 `d7f32a8d` 之上只在 `impl/` 加了未被引用的 `mock_cases-120.json`，运行代码与 `d7f32a8d` 一致，17.4 成绩即本基线成绩。该提交误把 `demand/`、`spec/` 回退到 `20261113` 版本，已从 `d7f32a8d` 恢复。
 - 基线结果（本地，`dataset-building/backups/` 不入库）：gemini `process-axes-20261115/gemini-1`；terra `process-axes-20261115/terra-merged`（`terra-1` 中切 grok 的 fuyunping、A02 已重跑替换）。
 - 测试：`llm_probe_loop` 相关 239 passed。JEV 两组测试 110 个因 `agno` 环境缺 `jsonpointer` 报错，`20261113` 同样，与本基线无关。
+
+## 18. 删除 `needs_external` 事前硬锁、`无法核` 与 `没达到` 对称使用 `affected_expectations`（2026-12-20，用户确认）
+
+### 18.1 起因（`8054` 全量 118 题核查）
+- `needs_external` 阶段错位：2A 只见输入不见输出，知识轴 93.8%（662/706）条目被标为 `"是"`，`process_axes.py:check_actual` 据此打回 56 次 `没达到` 并逼改 `无法核`（全场 169 条 `无法核` 中 162 条来自 `needs_external="是"`），导致 118 题知识轴 `actual` 仅 1 条判出 `没达到`、`untested` 为 0，直接废掉协议 P1-A / P1-B；而真正缺外部实情的场景已由 2B 引文强校验（如 D20 `needs_external=否` 照判 `无法核`）、协议 P2 `未定位` 与主轴 `carryability` 闭环覆盖。
+- `无法核` 惩罚倒挂与 P9 遗留（§17.4 遗留第 2 项）：`check_actual` 禁止 `无法核` 填 `affected_expectations`，`fulfillment/synth.py:_trace` 对 `没达到` 看 2B 事后的 `affected_expectations`（可填 `[]` 免责），对 `无法核` 却退回按 2A 事前盲绑的 `expectations[]` 一票否决，把两步查询（A14 / A16 / A18 / B15：列表探路未带字段或未命中、详情下一步已查实）整题连坐判成 `not_evaluable`。
+
+### 18.2 分层实施清单（工作区 `verifier-link-merge` / 分支 `20261216`，基于 `b3f2406c`）
+| 层 | 改不改 | 改什么 |
+|---|---|---|
+| prompt / schema（`impl/projects/llm_probe_loop/eval_axes/axis_definitions.json`） | 改 | 6 个 `*_expected` 轴删 `needs_external` 说明与 schema 字段；6 个过程实际轴删 `needs_external` 说明与 `results` schema 字段，更新 `affected_expectations` 说明为：`达到 / 不适用` 填 `[]`，`没达到` 填本次实际没给到/给错/无来源的期望，`无法核` 填因该处缺材料而最终仍无法核实对错或来源的期望（其他步骤已核实闭环时填 `[]`） |
+| hook / tool / dispatch | 不改 | — |
+| check（`impl/projects/llm_probe_loop/process_axes.py:check_actual`） | 改 | 删 `needs_external == "是"` 禁判 `没达到` 的打回；`attribution` 仍仅 `没达到` 非空；`affected_expectations` 改为仅 `达到 / 不适用` 强制为 `[]` |
+| synth（`impl/projects/llm_probe_loop/eval_axes/axis_code/fulfillment/synth.py:_trace`、`process_axes.py:actual_result`） | 改 | `_trace` 对 `没达到`（及 `unexpected`）按 `affected_expectations` 判 `fail`，对 `无法核` 按 `affected_expectations` 判 `unknown`，关联条目为空保底 `unknown`；`issues[]` 与轴级五值汇总不变 |
+| 协议文档（`spec/alg/process-axes.md`、`spec/alg/fulfilled.md`） | 改 | 同步删除 `needs_external`，对齐 `无法核` 的 `affected_expectations` 与 `trace` 组派生规则 |
+| 单测（`tests/test_llm_probe_loop_process.py`、`tests/test_axis_loop_core.py`） | 改 | 删除 `needs_external` 打回旧单测，新增两步查询中间 `无法核` 不连坐（A16/B15 形态）与真缺口 `无法核` 保留 `not_evaluable`（D20 形态）单测 |
+
+### 18.3 验证记录
+- `pytest tests/test_llm_probe_loop*.py tests/test_axis_loop*.py tests/test_resources*.py`：**231 passed, 3 skipped**。

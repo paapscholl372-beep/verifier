@@ -1,6 +1,7 @@
 # 能力兑现判法（主轴的业务期望部分）
 
 > 状态：2026-10-20 重写。依据 `demand/main_axis.md`、`demand/expectations.md`、`demand/claims.md`。与需求冲突以需求为准，回来修本文。
+> 2026-12-20：`trace` 组对 `无法核` 与 `没达到` 对称按实际步标定的 `affected_expectations` 派生（`没达到 / unexpected` 含本期望 → 不过；`无法核` 含本期望或关联条目为空 → 判不了），消除中间探路步骤 `无法核` 按本应事前绑定对已核实期望的全量连坐。
 > 2026-11-15：按 `demand/process_axes.md` §4、`demand/main_axis.md` §2.4 改为程序汇总过程佐证：兑现模型不再填 `process_refs`，`process_refs` 与 `trace` 组结论直接由程序按过程六轴的 `expectations`（关联）和 `affected_expectations`（实际受损，含 `unexpected`）派生，避免一条过程条目挂多条期望时的连坐（P9）与模型机械抄写引用。
 > 2026-10-25：按 `demand/main_axis.md` §2.4、§2.10、§2.11 改为"按场景配了的证据判"：新增 §2.1；§2 第 4 条、§4 随之改。
 > 2026-10-28：§2 第 5 行改为隐性期望只引和本轮用户要办的事有关的说法（`demand/main_axis.md` §2.5），删去过时的"不在本轴做、由 M 施加"。
@@ -77,10 +78,10 @@ condition_status = 成立：
       knowledge 组：引用的 claim 有 refuted → 不过（给错了）；结果值的 claim verified → 过；
                     否则（unverifiable，或没有对应 claim）→ 判不了
                     （修饰数值的 claim 例外同 §2 第 6 条）
-      trace 组：    任一过程条目或意外（unexpected）的 affected_expectations 含本期望 → 不过
+      trace 组：    任一 `没达到` 过程条目或意外（unexpected）的 affected_expectations 含本期望 → 不过
                       （过程偏差使本期望没给到、给错或没有来源，§2.10、§2.11）；
-                    否则，挂了本期望的过程条目（expectations 含本期望）为空，或其中有无法核 → 判不了；
-                    否则 → 过（挂了本期望的条目均未伤及本期望且无无法核）
+                    否则，任一 `无法核` 过程条目的 affected_expectations 含本期望，或挂了本期望的过程条目（expectations 含本期望）为空 → 判不了；
+                    否则 → 过（挂了本期望的条目均未伤及或阻塞本期望）
     任一组不过 → not_fulfilled；否则任一组判不了 → not_evaluable；否则 fulfilled（档位：所过各组）
 ```
 
@@ -91,7 +92,7 @@ condition_status = 成立：
 
 1. 交付为空、不可读、必要的答复取不到。
 2. 这条期望需要的证据场景一类都没配（§2.1 可用组为空），写明缺哪一类。
-3. 可用的证据组判不了：对应 claim `unverifiable`，或关联过程条目为空 / 有无法核。
+3. 可用的证据组判不了：对应 claim `unverifiable`，或关联过程条目为空 / 有 `无法核` 阻塞了本期望核实。
 
 以下**不是** `not_evaluable`：
 

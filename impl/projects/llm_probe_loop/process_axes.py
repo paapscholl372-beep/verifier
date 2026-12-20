@@ -581,12 +581,7 @@ def check_actual(axis: str, own: Mapping[str, Any], expected: Mapping[str, Any],
     if len(set(u_ids)) != len(u_ids) or (set(u_ids) & set(ids)):
         problems.append(f"unexpected 的 id 不能重复，也不能与本应清单 id 重名：{u_ids}")
     expectation_ids = {e["expectation_id"] for e in expectations["expectations"]}
-    items = {item["id"]: item for item in expected["expected"]}
     for row in own["actual"]:
-        # 必须独立查证：trace 证明不了"没做是错的"（spec/alg/process-axes.md §3.2；提交时打回，不由合成改判）
-        if row["verdict"] == NOT_MET and items.get(row["id"], {}).get("needs_external") == "是":
-            problems.append(f"{row['id']} 必须独立查证（needs_external=是）：trace 证明不了没做是错的，不能判没达到；"
-                            "trace 里看得到做到了就判达到并引原文，看不出就判无法核")
         if row["verdict"] == NOT_MET:
             if not row["attribution"]:
                 problems.append(f"{row['id']} 判没达到时 attribution 必须填 本轴 / 上游:<轴> / 未定位:<候选轴>")
@@ -595,9 +590,9 @@ def check_actual(axis: str, own: Mapping[str, Any], expected: Mapping[str, Any],
         else:
             if row["attribution"]:
                 problems.append(f"{row['id']} 判{row['verdict']}时 attribution 必须填空字符串")
-            if row["affected_expectations"]:
-                problems.append(f"{row['id']} 判{row['verdict']}时 affected_expectations 必须为 []"
-                                "（若确实伤及某条期望结果应判没达到；本应清单外的额外问题写进 unexpected）")
+        if row["verdict"] in (MET, NOT_APPLICABLE) and row["affected_expectations"]:
+            problems.append(f"{row['id']} 判{row['verdict']}时 affected_expectations 必须为 []"
+                            "（若确实伤及某条期望结果应判没达到，缺材料无法核实应判无法核；本应清单外的额外问题写进 unexpected）")
         unknown_exp = [e for e in row["affected_expectations"] if e not in expectation_ids]
         if unknown_exp:
             problems.append(f"{row['id']} 的 affected_expectations 含有不在需求清单里的编号：{unknown_exp}")
@@ -625,7 +620,7 @@ def _kind(attribution: str) -> str:
 
 def actual_result(axis: str, own: Mapping[str, Any], expected: Mapping[str, Any]) -> dict[str, Any]:
     """程序填：轴级五值与组成、问题记录（spec/alg/process-axes.md §4–§5）。模型交的逐条判断原样照搬：
-    不能成立的（坏引文、必须独立查证却判没达到、归因与状态不符）已在 check_actual 打回（demand/axis_loop.md §3.3.7）。"""
+    不能成立的（坏引文、归因与状态不符）已在 check_actual 打回（demand/axis_loop.md §3.3.7）。"""
     items = {item["id"]: item for item in expected["expected"]}
     rows = [dict(row) for row in own["actual"]]
     # 不适用：这一步这次没发生、也不需要（换了路办成）——移出逐条结果，不计入轴级与兑现（spec/alg/process-axes.md §3.2）

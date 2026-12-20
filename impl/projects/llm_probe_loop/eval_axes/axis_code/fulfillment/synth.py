@@ -36,21 +36,23 @@ def _process_refs(key, rows, unexpected):
 
 
 def _trace(key, rows, unexpected):
-    """trace 组：任一过程条目或意外的 affected_expectations 含本期望 → 不过；
-    否则挂了本期望的过程条目为空或有无法核 → 判不了；否则 → 过（spec/alg/fulfilled.md §2.1）。"""
-    hurt = [(r, f"{row['verdict']}：{row.get('statement') or ''}")
-            for r, row in rows.items() if key in (row.get("affected_expectations") or [])]
+    """trace 组：任一没达到或意外的 affected_expectations 含本期望 → 不过；
+    否则任一无法核的 affected_expectations 含本期望，或挂了本期望的过程条目为空 → 判不了；
+    否则 → 过（spec/alg/fulfilled.md §2.1）。"""
+    text = lambda row: f"{row['verdict']}：{row.get('statement') or ''}"
+    hurt = [(r, text(row)) for r, row in rows.items()
+            if row["verdict"] == "没达到" and key in (row.get("affected_expectations") or [])]
     hurt += [(r, f"意外：{u.get('observed') or ''}")
              for r, u in unexpected.items() if key in (u.get("affected_expectations") or [])]
     if hurt:
         return FAIL, "trace 组不过：" + _names(hurt, lambda x: x)
+    uncheckable = [(r, text(row)) for r, row in rows.items()
+                   if row["verdict"] == "无法核" and key in (row.get("affected_expectations") or [])]
+    if uncheckable:
+        return UNKNOWN, "trace 组判不了：" + _names(uncheckable, lambda x: x)
     linked = [(r, row) for r, row in rows.items() if key in (row.get("expectations") or [])]
     if not linked:
         return UNKNOWN, "trace 组判不了：没有关联本期望的过程条目"
-    text = lambda row: f"{row['verdict']}：{row.get('statement') or ''}"
-    uncheckable = [(r, row) for r, row in linked if row["verdict"] == "无法核"]
-    if uncheckable:
-        return UNKNOWN, "trace 组判不了：" + _names(uncheckable, text)
     return PASS, f"trace 组过：{len(linked)} 条过程条目均未伤及本期望"
 
 

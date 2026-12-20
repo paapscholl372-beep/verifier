@@ -92,7 +92,7 @@ class _NoSources:
 
 def expected(axis):
     return {"expected": [{"id": "E1", "about": "保单", "subcapability": "其他", "statement": "按 P260922000099999 处理",
-                          "basis": "需求 t1.E1", "expectations": ["t1.E1"], "needs_external": "否", "turn": "t1"}],
+                          "basis": "需求 t1.E1", "expectations": ["t1.E1"], "turn": "t1"}],
             "not_covered": []}
 
 
@@ -257,7 +257,7 @@ def claim(cid, verdict, qualifies=""):
 
 def row(ref, verdict, expectations=("t1.E1",), affected_expectations=None):
     if affected_expectations is None:
-        affected_expectations = list(expectations) if verdict == "没达到" else []
+        affected_expectations = list(expectations) if verdict in ("没达到", "无法核") else []
     return {"ref": ref, "verdict": verdict, "expectations": list(expectations),
             "affected_expectations": list(affected_expectations)}
 
@@ -400,22 +400,54 @@ def test_expected_stage_gets_neither_link_facts_nor_detective_reasons():
     assert "返回为空" not in views_text
 
 
-def test_needs_external_not_met_is_sent_back_not_rewritten():
-    """必须独立查证：trace 看得到做到了的达到照收；判没达到的提交时打回让模型改，合成不改模型的判断（10-27）。"""
+def test_uncheckable_uses_affected_expectations_without_blind_veto():
+    """删除 needs_external 后：无法核与没达到对称使用 affected_expectations，中间探路无法核不连坐后续已核实期望，真缺口仍判 not_evaluable。"""
     from impl.projects.llm_probe_loop.process_axes import actual_result, check_actual
 
-    plan = {"expected": [{**expected("knowledge_data")["expected"][0], "id": i, "needs_external": "是"} for i in ("E1", "E2")],
-            "not_covered": []}
+    defs = definitions()
+    for axis in PROCESS_AXES:
+        assert "needs_external" not in json.dumps(defs.axes[f"{axis}_expected"].output, ensure_ascii=False)
+        assert "needs_external" not in defs.axes[f"{axis}_expected"].instruction
+        assert "needs_external" not in json.dumps(defs.axes[axis].output, ensure_ascii=False)
+        assert "needs_external" not in defs.axes[axis].instruction
+
+    plan = {"expected": [{**expected("knowledge_data")["expected"][0], "id": i} for i in ("E1", "E2")], "not_covered": []}
     quote = [{"ref": "r1", "quote": "客户甲"}]
-    mk = lambda i, verdict: {"id": i, "links": [], "observed": "o", "quotes": quote, "verdict": verdict,
-                             "attribution": "本轴" if verdict == "没达到" else "",
-                             "affected_expectations": ["t1.E1"] if verdict == "没达到" else []}
-    own = {"actual": [mk("E1", "达到"), mk("E2", "没达到")], "unexpected": [], "reason": "r", "scope_note": "无"}
-    problems = check_actual("knowledge_data", own, plan, {"expectations": E}, resources({"r1": ["客户甲"]}))
-    assert len(problems) == 1 and "E2 必须独立查证" in problems[0]
-    fixed = {**own, "actual": [mk("E1", "达到"), {**mk("E2", "无法核"), "quotes": []}]}
-    assert check_actual("knowledge_data", fixed, plan, {"expectations": E}, resources({"r1": ["客户甲"]})) == []
-    assert {r["id"]: r["verdict"] for r in actual_result("knowledge_data", fixed, plan)["results"]} == {"E1": "达到", "E2": "无法核"}
+    res = resources({"r1": ["客户甲"]})
+    # 1) 无法核可填 affected_expectations（[] 或受阻期望），但 attribution 仍必须为空，且不进 issues[]
+    own = {"actual": [
+        {"id": "E1", "links": [], "observed": "探路查询为空，下一步已查实", "quotes": [], "verdict": "无法核",
+         "attribution": "", "affected_expectations": []},
+        {"id": "E2", "links": [], "observed": "返回无生日字段，无其他步骤核实", "quotes": [], "verdict": "无法核",
+         "attribution": "", "affected_expectations": ["t1.E1"]},
+    ], "unexpected": [], "reason": "r", "scope_note": "无"}
+    assert check_actual("knowledge_data", own, plan, {"expectations": E}, res) == []
+    bad_attr = {**own, "actual": [{**own["actual"][0], "attribution": "本轴"}, own["actual"][1]]}
+    assert any("E1 判无法核时 attribution 必须填空字符串" in p for p in check_actual("knowledge_data", bad_attr, plan, {"expectations": E}, res))
+    act_out = actual_result("knowledge_data", own, plan)
+    assert act_out["verdict"] == "not_evaluable" and act_out["issues"] == []
+
+    # 2) 兑现 _trace：A16/B15 形态（中间步骤无法核但 affected=[]，后续步骤达到）→ fulfilled
+    only_t = {"knowledge": False, "trace": True}
+    two_step_ok = [
+        row("knowledge_data.K2", "无法核", expectations=("t1.E1",), affected_expectations=[]),
+        row("knowledge_data.K4", "达到", expectations=("t1.E1",)),
+    ]
+    assert _derive(evidence=only_t, rows=two_step_ok)[:2] == ("fulfilled", ["trace"])
+
+    # 3) D20 形态（关键核验步骤无法核且 affected=["t1.E1"]，纵使其他轴达到）→ not_evaluable
+    d20_gap = [
+        row("intent_understanding.E1", "达到", expectations=("t1.E1",)),
+        row("knowledge_data.E2", "无法核", expectations=("t1.E1",), affected_expectations=["t1.E1"]),
+    ]
+    assert _derive(evidence=only_t, rows=d20_gap)[0] == "not_evaluable"
+
+    # 4) 同一期望既有没达到伤及、又有无法核受阻时，确凿不过（not_fulfilled）优先
+    both_bad = [
+        row("knowledge_data.E2", "无法核", expectations=("t1.E1",), affected_expectations=["t1.E1"]),
+        row("model_capability.M1", "没达到", expectations=("t1.E1",), affected_expectations=["t1.E1"]),
+    ]
+    assert _derive(evidence=only_t, rows=both_bad)[0] == "not_fulfilled"
 
 
 def test_met_needs_a_quote_that_is_in_the_record():

@@ -535,9 +535,11 @@ def test_format_renders_baml_schema_without_raw_json_schema_wrappers():
                 assert f"{prop}:" in rendered or f"{prop}?:" in rendered
     assert checked >= 15
 
-    # 抽检关键约束：planning_routing_expected 的 minItems + enum；truthfulness 的 allOf 条件；carryability 的禁止额外字段
+    # 抽检关键约束：planning_routing_expected 的 minItems + planning_routing 的 enum；truthfulness 的 allOf 条件；carryability 的禁止额外字段
     pr = _format(defs.axes["planning_routing_expected"])
-    assert "至少 1 项" in pr and '"是" | "否" | "不确定"' in pr and "expectations: string[]" in pr
+    assert "至少 1 项" in pr and "needs_external" not in pr and "expectations: string[]" in pr
+    pr_act = _format(defs.axes["planning_routing"])
+    assert '"达到" | "没达到" | "无法核" | "不适用"' in pr_act
     tr = _format(defs.axes["truthfulness"])
     assert "当 verdict" in tr and '"object_absent"' in tr
     ca = _format(defs.axes["carryability"])
